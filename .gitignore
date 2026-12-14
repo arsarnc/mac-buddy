@@ -10,3 +10,7 @@ screenshots/
 Everyday project/
 
 .DS_Store
+
+# Mac app build output
+app/.build/
+app/build/

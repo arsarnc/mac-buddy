@@ -2,11 +2,23 @@
 #include <ArduinoJson.h>
 #include <sys/time.h>
 
-MacStats MAC = {};
+MacStats MAC = {{{0, 1}, 2, 80, 0, 0, false}};
 volatile int shotRequest = -1, rowsY = -1, rowsN = 0;
 volatile bool shotDone = false;
+volatile int goRequest = -1;
 
-static char line[3072];
+#define MAX_PAGE_CODE 6
+
+static char line[12288];  // the weather line with 8 cities is about 5 KB
+
+uint16_t *artPixels = nullptr;
+static uint16_t *artBack = nullptr;  // receives the next artwork; swapped in when complete, so the old one stays up
+static uint32_t artNeedAt = 0;
+volatile uint32_t artLoadedId = 0;
+volatile uint16_t artW = 0, artH = 0;
+// "ART <id> <w> <h> <bytes>" is followed by raw pixels; these track that transfer
+static uint32_t artId = 0, artWant = 0, artGot = 0, artLastByte = 0, artNextAck = 0;
+static uint16_t artNW = 0, artNH = 0;
 static size_t len = 0;
 
 static uint8_t readTop(JsonArrayConst arr, TopProc *out) {
@@ -25,6 +37,22 @@ static void handleLine() {
   if (deserializeJson(doc, line, len) || !doc["mac"].is<int>()) return;
 
   strlcpy(MAC.host, doc["host"] | "Mac", sizeof(MAC.host));
+
+  JsonObjectConst cfg = doc["cfg"];
+  if (!cfg.isNull()) {
+    BoardCfg &b = MAC.cfg;
+    uint8_t pages[MAX_MAIN], n = 0;
+    for (JsonVariantConst v : cfg["pg"].as<JsonArrayConst>())
+      if (n < MAX_MAIN && v.as<int>() >= 0 && v.as<int>() <= MAX_PAGE_CODE) pages[n++] = v.as<int>();
+    if (n != b.nPages || memcmp(pages, b.pages, n)) {
+      memcpy(b.pages, pages, n);
+      b.nPages = n;
+      b.changed = true;
+    }
+    b.bright = constrain(cfg["br"] | 80, 5, 100);
+    b.idleDimMs = (uint32_t)(cfg["idle"] | 0) * 1000UL;
+    b.homeMs = (uint32_t)(cfg["home"] | 0) * 1000UL;
+  }
 
   MAC.cpu = doc["cpu"] | 0.0f;
   MAC.cpuUser = doc["cu"] | 0.0f;
@@ -130,6 +158,121 @@ static void handleLine() {
     c.any = true;
   }
 
+  JsonObjectConst wx = doc["wx"];
+  if (!wx.isNull()) {
+    WxStats &w = MAC.wx;
+    w.fahrenheit = !strcmp(wx["u"] | "C", "F");
+    strlcpy(w.windUnit, wx["wu"] | "km/h", sizeof(w.windUnit));
+    w.updated = wx["up"] | 0L;
+    w.n = 0;
+    for (JsonObjectConst c : wx["c"].as<JsonArrayConst>()) {
+      if (w.n >= WX_CITIES) break;
+      WxCity &x = w.city[w.n++];
+      strlcpy(x.name, c["n"] | "?", sizeof(x.name));
+      strlcpy(x.sunrise, c["sr"] | "", sizeof(x.sunrise));
+      strlcpy(x.sunset, c["ss"] | "", sizeof(x.sunset));
+      x.temp = c["t"] | 0.0f;
+      x.feels = c["f"] | 0.0f;
+      x.wind = c["w"] | 0.0f;
+      x.code = c["c"] | 0;
+      x.day = c["d"] | 1;
+      x.humidity = c["hm"] | 0;
+      x.aqi = c["aq"] | -1;
+      x.tz = c["tz"] | 0L;
+      x.here = c["cur"] | false;
+      x.pm25 = c["pm"] | 0.0f;
+      x.firstHour = c["h0"] | 0;
+      x.weekday = c["wd"] | 0;
+      x.nHours = 0;
+      for (JsonVariantConst v : c["ht"].as<JsonArrayConst>())
+        if (x.nHours < WX_HOURS) x.hourTemp[x.nHours++] = v.as<float>();
+      int i = 0;
+      for (JsonVariantConst v : c["hp"].as<JsonArrayConst>())
+        if (i < WX_HOURS) x.hourRain[i++] = v.as<int>();
+      for (; i < WX_HOURS; i++) x.hourRain[i] = 0;
+      x.nDays = 0;
+      for (JsonArrayConst d : c["dy"].as<JsonArrayConst>()) {
+        if (x.nDays >= WX_DAYS) break;
+        auto &dd = x.days[x.nDays++];
+        dd.code = d[0] | 0;
+        dd.hi = d[1] | 0;
+        dd.lo = d[2] | 0;
+        dd.rain = d[3] | 0;
+      }
+      x.hi = x.nDays ? x.days[0].hi : (int)x.temp;
+      x.lo = x.nDays ? x.days[0].lo : (int)x.temp;
+      x.rain = x.nDays ? x.days[0].rain : 0;
+    }
+    w.any = w.n > 0;
+  }
+
+  JsonObjectConst st = doc["st"];
+  if (!st.isNull()) {
+    StockStats &k = MAC.st;
+    k.updated = st["up"] | 0L;
+    k.n = 0;
+    for (JsonObjectConst q : st["s"].as<JsonArrayConst>()) {
+      if (k.n >= ST_MAX) break;
+      Stock &s = k.s[k.n++];
+      strlcpy(s.sym, q["s"] | "?", sizeof(s.sym));
+      strlcpy(s.name, q["n"] | "", sizeof(s.name));
+      strlcpy(s.exch, q["x"] | "", sizeof(s.exch));
+      strlcpy(s.cur, q["cur"] | "", sizeof(s.cur));
+      s.price = q["p"] | 0.0f;
+      s.prev = q["pc"] | s.price;
+      s.hi = q["hi"] | 0.0f;
+      s.lo = q["lo"] | 0.0f;
+      s.h52 = q["h52"] | 0.0f;
+      s.l52 = q["l52"] | 0.0f;
+      s.vol = q["v"] | 0.0f;
+      s.t = q["t"] | 0L;
+      s.start = q["ts"] | 0L;
+      s.end = q["te"] | 0L;
+      s.open = q["o"] | 0;
+      s.dp = constrain(q["dp"] | 2, 0, 6);
+      s.frac = constrain(q["fr"] | 1.0f, 0.02f, 1.0f);
+      s.ng = 0;
+      for (JsonVariantConst v : q["g"].as<JsonArrayConst>())
+        if (s.ng < ST_POINTS) s.g[s.ng++] = v.as<float>();
+    }
+    k.any = k.n > 0;
+  }
+
+  if (doc["go"].is<int>()) goRequest = doc["go"].as<int>();
+
+  JsonObjectConst cal = doc["cal"];
+  if (!cal.isNull()) {
+    CalStats &c = MAC.cal;
+    c.access = cal["ok"] | 0;
+    c.n = 0;
+    for (JsonArrayConst e : cal["ev"].as<JsonArrayConst>()) {
+      if (c.n >= CAL_MAX) break;
+      CalEvent &x = c.ev[c.n++];
+      x.start = e[0] | 0L;
+      x.end = e[1] | 0L;
+      x.allDay = e[2] | 0;
+      x.color = e[3] | 0x5D5F;
+      strlcpy(x.title, e[4] | "", sizeof(x.title));
+      strlcpy(x.where, e[5] | "", sizeof(x.where));
+    }
+    c.any = true;
+  }
+
+  JsonObjectConst np = doc["np"];
+  if (!np.isNull()) {
+    NowPlaying &n = MAC.np;
+    strlcpy(n.app, np["a"] | "", sizeof(n.app));
+    n.any = n.app[0] != 0;
+    if ((int32_t)(millis() - n.holdUntil) >= 0) n.playing = np["pl"] | 0;  // else: the Mac hasn't caught up yet
+    strlcpy(n.title, np["t"] | "", sizeof(n.title));
+    strlcpy(n.artist, np["ar"] | "", sizeof(n.artist));
+    strlcpy(n.album, np["al"] | "", sizeof(n.album));
+    n.duration = np["d"] | 0.0f;
+    n.position = np["p"] | 0.0f;
+    n.at = millis();
+    n.artId = np["ai"] | 0UL;
+  }
+
   MAC.bat = doc["bat"] | -1;
   MAC.charging = doc["chg"] | 0;
   MAC.onAC = doc["ac"] | 0;
@@ -159,7 +302,35 @@ static void handleLine() {
 
 bool macPoll() {
   bool got = false;
+  if (artWant && millis() - artLastByte > 300) artWant = 0;  // the Mac gave up mid-transfer: back to JSON lines
   while (Serial.available()) {
+    if (artWant) {  // raw artwork bytes
+      uint8_t *dst = (uint8_t *)artBack;
+      while (artGot < artWant && Serial.available()) {
+        int k = Serial.read(dst + artGot, min((uint32_t)Serial.available(), artNextAck - artGot));
+        if (k <= 0) break;
+        artGot += k;
+        if (artGot >= artNextAck) {  // chunk complete: ask for the next one
+          Serial.printf("ARTACK %lu\n", (unsigned long)artGot);
+          artNextAck = min(artGot + ART_CHUNK, artWant);
+        }
+      }
+      artLastByte = millis();
+      if (artGot >= artWant) {
+        uint16_t *t = artPixels;
+        artPixels = artBack;
+        artBack = t;
+        artW = artNW;
+        artH = artNH;
+        artLoadedId = artId;
+        artWant = 0;
+        uint32_t sum = 0;  // log line (the Mac ignores it): lets a debug run check the bytes arrived intact
+        for (uint32_t i = 0; i < artGot; i++) sum += dst[i];
+        Serial.printf("ART done %lu sum %lu\n", (unsigned long)artId, (unsigned long)sum);
+        got = true;
+      }
+      continue;
+    }
     char c = Serial.read();
     if (c == '\n') {
       line[len] = 0;
@@ -174,6 +345,24 @@ bool macPoll() {
           rowsN = n;
           rowsY = y;
         }
+      } else if (len > 4 && !strncmp(line, "ART ", 4)) {
+        unsigned long id = 0, w = 0, h = 0, n = 0;
+        if (sscanf(line + 4, "%lu %lu %lu %lu", &id, &w, &h, &n) == 4 && w <= ART_MAX && h <= ART_MAX &&
+            n == w * h * 2) {
+          if (!artPixels) artPixels = (uint16_t *)ps_malloc(ART_MAX * ART_MAX * 2);
+          if (!artBack) artBack = (uint16_t *)ps_malloc(ART_MAX * ART_MAX * 2);
+          if (artPixels && artBack) {
+            artId = id;
+            artNW = w;
+            artNH = h;
+            artWant = n;
+            artGot = 0;
+            artNextAck = min((uint32_t)ART_CHUNK, artWant);
+            artLastByte = millis();
+          }
+        }
+      } else if (!strcmp(line, "HELLO")) {  // the Mac app checks this board runs Mac Buddy
+        Serial.printf("MACBUDDY %s\n", FW_VERSION);
       } else if (!strcmp(line, "DONE")) {
         shotDone = true;
       }
@@ -183,6 +372,15 @@ bool macPoll() {
     }
   }
   return got;
+}
+
+// Called each loop: if the Mac's current track has artwork the board doesn't have (e.g. after a
+// restart), ask for it. The Mac otherwise only sends artwork when the track changes.
+void macArtCheck() {
+  const NowPlaying &n = MAC.np;
+  if (!n.any || !n.artId || n.artId == artLoadedId || artWant || millis() - artNeedAt < 3000) return;
+  artNeedAt = millis();
+  Serial.printf("ARTNEED %lu\n", (unsigned long)n.artId);
 }
 
 bool macLive() { return MAC.any && millis() - MAC.lastMs < 5000; }
