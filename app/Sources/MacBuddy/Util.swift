@@ -38,6 +38,13 @@ func firstMatch(_ pattern: String, in text: String, group: Int = 1) -> String? {
     return String(text[r])
 }
 
+/// Shortens s to at most maxBytes of UTF-8 without splitting a character (the board copies into fixed buffers).
+func clipUTF8(_ s: String, _ maxBytes: Int) -> String {
+    var out = s
+    while out.utf8.count > maxBytes { out.removeLast() }
+    return out
+}
+
 func round1(_ v: Double) -> Double { (v * 10).rounded() / 10 }
 func round2(_ v: Double) -> Double { (v * 100).rounded() / 100 }
 let GiB = 1_073_741_824.0

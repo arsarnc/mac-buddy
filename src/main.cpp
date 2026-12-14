@@ -69,19 +69,19 @@ const uint16_t LEVEL_FILL[] = {rgb(24, 70, 50), rgb(90, 70, 20), rgb(90, 24, 24)
 static const char *LEVEL_NAME[] = {"NORMAL", "WARNING", "CRITICAL"};
 
 // ---- Pages ----
-enum Page { PG_OVERVIEW, PG_CPU, PG_GPU, PG_MEM, PG_NET, PG_CLAUDE, PG_INFO, PG_WEATHER, PG_STOCKS, PG_STOCK, PG_NOW };
+enum Page { PG_OVERVIEW, PG_CPU, PG_GPU, PG_MEM, PG_NET, PG_CLAUDE, PG_INFO, PG_WEATHER, PG_STOCKS, PG_STOCK, PG_NOW, PG_CAL };
 Page page = PG_OVERVIEW;
 bool shotActive = false;  // a screenshot is being pulled: no data arrives meanwhile, so do not show "No signal"
 bool live() { return macLive() || shotActive; }
 
 // Main (swipe) pages, in the order set in the Mac app. Codes: 0 Mac stats, 1 Claude Code, 2 Weather, 3 Stocks,
-// 4 Now Playing.
+// 4 Now Playing, 5 Calendar.
 Page lastMain = PG_OVERVIEW;  // where detail pages go back to
 Page mainPage(uint8_t code) {
-  return code == 1 ? PG_CLAUDE : code == 2 ? PG_WEATHER : code == 3 ? PG_STOCKS : code == 4 ? PG_NOW : PG_OVERVIEW;
+  return code == 1 ? PG_CLAUDE : code == 2 ? PG_WEATHER : code == 3 ? PG_STOCKS : code == 4 ? PG_NOW : code == 5 ? PG_CAL : PG_OVERVIEW;
 }
 bool isMain(Page p) {
-  return p == PG_OVERVIEW || p == PG_CLAUDE || p == PG_WEATHER || p == PG_STOCKS || p == PG_NOW;
+  return p == PG_OVERVIEW || p == PG_CLAUDE || p == PG_WEATHER || p == PG_STOCKS || p == PG_NOW || p == PG_CAL;
 }
 int mainCount() { return MAC.cfg.nPages ? MAC.cfg.nPages : 1; }
 Page mainAt(int i) { return MAC.cfg.nPages ? mainPage(MAC.cfg.pages[i]) : PG_OVERVIEW; }
@@ -1093,6 +1093,15 @@ void drawStockDetail() {
 #define ART_Y 58
 #define NP_BTN_Y 418  // centre line of the prev / play / next buttons
 
+// Text that isn't plain ASCII (Thai titles etc.) uses this font: the Helvetica fonts are Latin only
+#define THAI_FONT u8g2_font_etl16thai_t
+bool ascii(const char *s) {
+  for (; *s; s++)
+    if (*s & 0x80) return false;
+  return true;
+}
+const uint8_t *fontFor(const char *s, const uint8_t *latin) { return ascii(s) ? latin : THAI_FONT; }
+
 // Shortens s with "..." until it fits in maxW pixels
 void fitText(char *s, const uint8_t *font, int maxW) {
   if (textWidth(font, s) <= maxW) return;
@@ -1146,15 +1155,18 @@ void drawNowPlaying() {
   }
 
   // Song
+  const uint8_t *f = fontFor(n.title, u8g2_font_helvB14_tf);
   strlcpy(buf, n.title, sizeof(buf));
-  fitText(buf, u8g2_font_helvB14_tf, 292);
-  text(u8g2_font_helvB14_tf, TXT, W / 2, 286, buf, CENTER);
+  fitText(buf, f, 292);
+  text(f, TXT, W / 2, 286, buf, CENTER);
+  f = fontFor(n.artist, u8g2_font_helvR12_tf);
   strlcpy(buf, n.artist, sizeof(buf));
-  fitText(buf, u8g2_font_helvR12_tf, 292);
-  text(u8g2_font_helvR12_tf, ACCENT, W / 2, 308, buf, CENTER);
+  fitText(buf, f, 292);
+  text(f, ACCENT, W / 2, 308, buf, CENTER);
+  f = fontFor(n.album, u8g2_font_helvR10_tf);
   strlcpy(buf, n.album, sizeof(buf));
-  fitText(buf, u8g2_font_helvR10_tf, 292);
-  text(u8g2_font_helvR10_tf, MUTED, W / 2, 328, buf, CENTER);
+  fitText(buf, f, 292);
+  text(f, MUTED, W / 2, 328, buf, CENTER);
 
   // Progress
   float pos = npPosition();
@@ -1186,6 +1198,109 @@ void drawNowPlaying() {
     gfx->fillTriangle(W / 2 - 9, cy - 15, W / 2 - 9, cy + 15, W / 2 + 15, cy, BG);
   }
   text(u8g2_font_helvR08_tf, MUTED, W / 2, 470, n.app, CENTER);
+}
+
+// ---- Page: Calendar (the Mac's Calendar app: today and tomorrow) ----
+// Local midnight (Mac's time zone) of the day containing t
+long dayStart(long t) {
+  long local = t + MAC.tzOffset;
+  return local - ((local % 86400) + 86400) % 86400 - MAC.tzOffset;
+}
+
+void fmtDuration(char *buf, size_t n, long sec) {
+  long m = (sec + 59) / 60;
+  if (m < 60) snprintf(buf, n, "%ld min", m);
+  else if (m % 60 == 0) snprintf(buf, n, "%ld h", m / 60);
+  else snprintf(buf, n, "%ldh %02ldm", m / 60, m % 60);
+}
+
+void drawCalendarPage() {
+  drawHeader();
+  const CalStats &c = MAC.cal;
+  if (!c.any || !MAC.timeSet) {
+    text(u8g2_font_helvB14_tf, ACCENT, W / 2, 200, "Calendar", CENTER);
+    text(u8g2_font_helvR10_tf, MUTED, W / 2, 230, "Waiting for the Mac...", CENTER);
+    return;
+  }
+  if (!c.access) {
+    text(u8g2_font_helvB14_tf, ACCENT, W / 2, 190, "Calendar", CENTER);
+    const char *lines[] = {"Mac Buddy needs access to Calendar.", "On the Mac, open System Settings >",
+                           "Privacy & Security > Calendars", "and turn on Mac Buddy."};
+    for (int i = 0; i < 4; i++) text(u8g2_font_helvR10_tf, MUTED, W / 2, 222 + i * 20, lines[i], CENTER);
+    return;
+  }
+  long now = time(nullptr), today = dayStart(now);
+  char buf[72], a[16], b[16];
+
+  // Next timed event (or the current one): big card with a countdown
+  int next = -1;
+  for (int i = 0; i < c.n && next < 0; i++)
+    if (!c.ev[i].allDay && c.ev[i].end > now) next = i;
+  gfx->fillRoundRect(12, 54, 296, 116, 12, CARD);
+  if (next >= 0) {
+    const CalEvent &e = c.ev[next];
+    bool on = e.start <= now;
+    gfx->fillRoundRect(12, 54, 6, 116, 3, e.color);
+    text(u8g2_font_helvB08_tf, on ? CPUC : MUTED, 28, 72, on ? "NOW" : dayStart(e.start) == today ? "NEXT" : "TOMORROW");
+    const uint8_t *f = fontFor(e.title, u8g2_font_helvB14_tf);
+    strlcpy(buf, e.title, sizeof(buf));
+    fitText(buf, f, 268);
+    text(f, TXT, 28, 96, buf);
+    fmtClock(a, sizeof(a), e.start);
+    fmtClock(b, sizeof(b), e.end);
+    snprintf(buf, sizeof(buf), "%s - %s", a, b);
+    text(u8g2_font_helvR10_tf, MUTED, 28, 116, buf);
+    if (e.where[0]) {
+      const uint8_t *wf = fontFor(e.where, u8g2_font_helvR10_tf);
+      int wx = 28 + textWidth(u8g2_font_helvR10_tf, "00:00 - 00:00   ");
+      strlcpy(buf, e.where, sizeof(buf));
+      fitText(buf, wf, 296 - wx);
+      text(wf, MUTED, wx, 116, buf);
+    }
+    if (on) {
+      fmtDuration(a, sizeof(a), e.end - now);
+      snprintf(buf, sizeof(buf), "%s left", a);
+      float frac = constrain((float)(now - e.start) / max(1L, e.end - e.start), 0.0f, 1.0f);
+      gfx->fillRoundRect(28, 130, 268, 8, 4, GRID);
+      gfx->fillRoundRect(28, 130, max(8, (int)(268 * frac)), 8, 4, e.color);
+      text(u8g2_font_helvB12_tf, CPUC, 28, 160, buf);
+    } else {
+      fmtDuration(a, sizeof(a), e.start - now);
+      snprintf(buf, sizeof(buf), "in %s", a);
+      text(u8g2_font_helvB18_tf, e.start - now <= 600 ? C_UP : ACCENT, 28, 156, buf);
+    }
+  } else {
+    text(u8g2_font_helvB14_tf, TXT, 28, 104, "No more meetings");
+    text(u8g2_font_helvR10_tf, MUTED, 28, 128, "Nothing else today or tomorrow.");
+  }
+
+  // Agenda: today, then tomorrow
+  int y = 192;
+  long shownDay = -1;
+  for (int i = 0; i < c.n && y < 470; i++) {
+    const CalEvent &e = c.ev[i];
+    if (i == next) continue;
+    long d = max(dayStart(e.start), today);
+    if (d != shownDay) {
+      if (y > 440) break;
+      shownDay = d;
+      text(u8g2_font_helvB08_tf, MUTED, 16, y, d == today ? "TODAY" : "TOMORROW");
+      gfx->drawFastHLine(16 + textWidth(u8g2_font_helvB08_tf, d == today ? "TODAY" : "TOMORROW") + 8, y - 4,
+                         296 - textWidth(u8g2_font_helvB08_tf, d == today ? "TODAY" : "TOMORROW") - 8, GRID);
+      y += 22;
+    }
+    if (e.allDay) strcpy(a, "All day");
+    else fmtClock(a, sizeof(a), e.start);
+    text(u8g2_font_helvB10_tf, e.start <= now && !e.allDay ? CPUC : TXT, 16, y, a);
+    gfx->fillCircle(76, y - 5, 4, e.color);
+    const uint8_t *f = fontFor(e.title, u8g2_font_helvR10_tf);
+    strlcpy(buf, e.title, sizeof(buf));
+    fitText(buf, f, 216);
+    text(f, TXT, 88, y + (f == THAI_FONT ? 2 : 0), buf);
+    y += 26;
+  }
+  if (c.n == 0 || (c.n == 1 && next == 0))
+    text(u8g2_font_helvR10_tf, MUTED, W / 2, 230, "Your calendar is clear.", CENTER);
 }
 
 // ---- Page: About This Mac (tap the Mac name at the top) ----
@@ -1274,6 +1389,7 @@ void render() {
       case PG_STOCKS: drawStocksPage(); break;
       case PG_STOCK: drawStockDetail(); break;
       case PG_NOW: drawNowPlaying(); break;
+      case PG_CAL: drawCalendarPage(); break;
     }
   gfx->flush();
 }
@@ -1341,10 +1457,10 @@ void handleTap(int x, int y) {
     if (y < ST_Y || i >= MAC.st.n) return;
     stockSel = i;
     page = PG_STOCK;
-  } else if (page == PG_CLAUDE) {
-    return;
   } else if (!isMain(page)) {  // anywhere on a detail page goes back
     page = lastMain;
+  } else if (page != PG_OVERVIEW) {  // other main pages (Claude, Calendar...) have no tap targets
+    return;
   } else if (y >= CPU_Y && y < CPU_Y + CPU_H) {
     page = PG_CPU;
   } else if (y >= GPU_Y && y < GPU_Y + GPU_H) {
@@ -1403,7 +1519,7 @@ void shotService() {
   if (shotRequest >= 0) {
     if (!shotActive) shotSaved = page;
     shotActive = true;
-    page = (Page)constrain((int)shotRequest, 0, (int)PG_NOW);
+    page = (Page)constrain((int)shotRequest, 0, (int)PG_CAL);
     shotRequest = -1;
     render();
     Serial.printf("SHOT %d %d\n", W, H);

@@ -6,7 +6,7 @@ MacStats MAC = {{{0, 1}, 2, 80, 0, false}};
 volatile int shotRequest = -1, rowsY = -1, rowsN = 0;
 volatile bool shotDone = false;
 
-#define MAX_PAGE_CODE 4
+#define MAX_PAGE_CODE 5
 
 static char line[4096];
 
@@ -232,6 +232,24 @@ static void handleLine() {
         if (s.ng < ST_POINTS) s.g[s.ng++] = v.as<float>();
     }
     k.any = k.n > 0;
+  }
+
+  JsonObjectConst cal = doc["cal"];
+  if (!cal.isNull()) {
+    CalStats &c = MAC.cal;
+    c.access = cal["ok"] | 0;
+    c.n = 0;
+    for (JsonArrayConst e : cal["ev"].as<JsonArrayConst>()) {
+      if (c.n >= CAL_MAX) break;
+      CalEvent &x = c.ev[c.n++];
+      x.start = e[0] | 0L;
+      x.end = e[1] | 0L;
+      x.allDay = e[2] | 0;
+      x.color = e[3] | 0x5D5F;
+      strlcpy(x.title, e[4] | "", sizeof(x.title));
+      strlcpy(x.where, e[5] | "", sizeof(x.where));
+    }
+    c.any = true;
   }
 
   JsonObjectConst np = doc["np"];

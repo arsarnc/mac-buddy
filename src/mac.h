@@ -2,7 +2,7 @@
 #pragma once
 #include <Arduino.h>
 
-#define FW_VERSION "2.14.0"  // the Mac app reads this with "HELLO" (see macPoll)
+#define FW_VERSION "2.15.2"  // the Mac app reads this with "HELLO" (see macPoll)
 
 #define MAC_HIST  150  // seconds of history kept (detail pages show all of it)
 #define OVERVIEW  60   // seconds shown on the overview graphs
@@ -102,10 +102,25 @@ extern uint16_t *artPixels;  // ART_MAX x ART_MAX, in PSRAM: the artwork on scre
 extern volatile uint32_t artLoadedId;
 extern volatile uint16_t artW, artH;
 
+// Calendar: the rest of today and tomorrow (from the Mac's Calendar app), every 10 s
+#define CAL_MAX 10
+struct CalEvent {
+  long start, end;  // unix time
+  bool allDay;
+  uint16_t color;   // the calendar's colour, RGB565
+  char title[48], where[32];
+};
+struct CalStats {
+  bool any;     // a payload arrived
+  bool access;  // the Mac app may read Calendar
+  CalEvent ev[CAL_MAX];
+  uint8_t n;
+};
+
 // Settings from the Mac app (sent with every sample; defaults if the sender doesn't send them)
 #define MAX_MAIN 8
 struct BoardCfg {
-  uint8_t pages[MAX_MAIN];  // main (swipe) pages in order: 0 Mac stats, 1 Claude Code, 2 Weather, 3 Stocks, 4 Now Playing
+  uint8_t pages[MAX_MAIN];  // main (swipe) pages in order: 0 Mac stats, 1 Claude Code, 2 Weather, 3 Stocks, 4 Now Playing, 5 Calendar
   uint8_t nPages;
   uint8_t bright;           // backlight %
   uint32_t idleDimMs;       // dim after this long without a touch (0 = only when the Mac stops sending)
@@ -147,6 +162,8 @@ struct MacStats {
   StockStats st;
   // Now Playing
   NowPlaying np;
+  // Calendar
+  CalStats cal;
   // Clock
   long tzOffset;  // Mac's UTC offset in seconds
   bool timeSet;   // clock has been set from the Mac

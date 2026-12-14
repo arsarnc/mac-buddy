@@ -1,7 +1,7 @@
 # Mac Buddy
 
 A small USB side screen for your Mac: live CPU, GPU, memory, network, temperature, battery, disk,
-Claude Code token usage, weather, stock prices and the song playing on a 3.5" ESP32-S3 touch display. A menu bar app
+Claude Code token usage, weather, stock prices, your next meetings and the song playing on a 3.5" ESP32-S3 touch display. A menu bar app
 on the Mac sends the data over the USB-C cable. The board needs no Wi-Fi.
 
 <p align="center">
@@ -32,6 +32,7 @@ Settings.
 | **Weather** (main) | Now, feels-like, high / low, humidity, wind, rain, sunrise / sunset, air quality (US AQI, PM2.5), next 24 hours, 5 days. Up to 4 cities: tap one at the bottom to switch |
 | **Stocks** (main) | Up to 6 symbols (stocks, ETFs, indexes, crypto, currencies) with price, change and today's chart. Tap one for a big chart, day / 52-week range and volume |
 | **Now Playing** (main) | Song, artist, album and artwork from Apple Music or Spotify, with a progress bar and previous / play-pause / next buttons that control the player on the Mac |
+| **Calendar** (main) | Your next meeting with a countdown (or time left, if it's on now), then the rest of today and tomorrow, with each calendar's colour. Thai titles use a Thai font |
 | **About** (tap the Mac name) | Model (e.g. MacBook Air 15-inch, M4, 2025), macOS, chip, CPU / GPU cores, memory, storage, display, uptime, battery health |
 
 Tap a detail page to go back. Tap the Mac name at the top for About This Mac.
@@ -178,6 +179,9 @@ Everything is read without admin rights (no `sudo`).
   The first time, macOS asks to let Mac Buddy control them (System Settings → Privacy & Security →
   Automation). Turn the page off in Settings and they're never asked. Artwork is sent to the board
   as raw 200×200 RGB565 pixels.
+- Calendar: the Mac's Calendar app through EventKit, so every account added there (iCloud,
+  Google, Exchange...) is included. macOS asks for Calendar access the first time; nothing is read
+  while the page is off. With names hidden, titles show as "Event" and locations are left out.
 - Stocks: Yahoo Finance's public chart and search endpoints (unofficial, no account), every minute.
   Prices may be delayed (for example about 15 minutes for the Thai market). All of it lives in
   `app/Sources/MacBuddy/Stocks.swift`, so another source can be swapped in there.
@@ -207,6 +211,7 @@ app/Sources/MacBuddy/ the menu bar app (SwiftUI):
   Weather.swift         Open-Meteo forecast + air quality
   Stocks.swift          Yahoo Finance prices
   NowPlaying.swift      Apple Music / Spotify track, artwork and controls
+  CalendarEvents.swift  today's and tomorrow's events (EventKit)
   Flasher.swift         installs / erases firmware through the ESP32-S3 ROM bootloader
   Settings*.swift       settings and the Settings window
 mac/                  the original Python sender (mac/run.sh) and mac/screenshot.sh
@@ -220,7 +225,7 @@ that don't answer get nothing else.
 
 Then the Mac sends one JSON line per second over USB serial (115200): stats, the clock and the
 settings (`cfg`: pages, brightness, dimming). Every 10 seconds it adds Claude Code usage (`cl`),
-weather (`wx`) and stocks (`st`). Now Playing (`np`) comes every second; its artwork follows
+weather (`wx`), stocks (`st`) and calendar events (`cal`). Now Playing (`np`) comes every second; its artwork follows
 as `ART <id> <w> <h> <bytes>` plus raw pixels in 4 KB chunks, each acknowledged with
 `ARTACK <bytes>` so the board's receive buffer never overflows. It's sent when the track changes,
 or when the board asks with `ARTNEED <id>` (e.g. after a restart). The board's buttons send back `NP prev`,
@@ -254,7 +259,8 @@ speaks), so the app doesn't need esptool or Python. `build.sh` bundles one merge
 
 - macOS only (Mach/IOKit APIs and Apple Silicon sensors).
 - The app is signed only for your own Mac (ad hoc), so build it yourself as above rather than
-  copying the .app to another Mac.
+  copying the .app to another Mac. Each rebuild changes that signature, so macOS may ask again for
+  Calendar and Music / Spotify access.
 - Per-app GPU use needs admin rights, so the GPU page has no app list.
 - Claude Code usage covers Claude Code on this Mac only (CLI and the desktop app's Code tab).
   claude.ai chats, other computers and remaining plan limits are not available locally.

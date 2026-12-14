@@ -19,6 +19,9 @@ struct PageKind: Identifiable, Hashable {
         PageKind(id: "music", code: 4, title: "Now Playing",
                  detail: "Apple Music or Spotify: song, artwork and play / pause / skip buttons",
                  symbol: "music.note"),
+        PageKind(id: "calendar", code: 5, title: "Calendar",
+                 detail: "Your next meeting with a countdown, and the rest of today and tomorrow",
+                 symbol: "calendar"),
         PageKind(id: "stocks", code: 3, title: "Stocks", detail: "Prices for the symbols you pick below",
                  symbol: "chart.line.uptrend.xyaxis"),
     ]

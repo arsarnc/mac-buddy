@@ -136,6 +136,7 @@ final class Engine: ObservableObject {
         let claude = ClaudeUsage()
         let weather = WeatherService()
         let stocks = StockService()
+        let calendar = CalendarService()
         let nowPlaying = NowPlayingService()
         nowPlaying.start()
         var artSent: UInt32?   // artwork last sent; resent only when the board asks ("ARTNEED <id>")
@@ -246,9 +247,12 @@ final class Engine: ObservableObject {
             let (np, art) = nowPlaying.current()
             msg["np"] = np.app.isEmpty ? ["a": ""] as [String: Any] : [
                 "a": np.app == "Music" ? "Apple Music" : np.app, "pl": np.playing,
-                "t": np.title, "ar": np.artist, "al": np.album,
+                "t": clipUTF8(np.title, 63), "ar": clipUTF8(np.artist, 47), "al": clipUTF8(np.album, 47),
                 "d": Int(np.duration.rounded()), "p": round1(np.position), "ai": Int(art?.id ?? 0),
             ]
+            if tick % 10 == 9, cfg.pages.contains(5), let cal = calendar.current(anonymize: cfg.anonymize) {
+                msg["cal"] = cal
+            }
             if tick % 10 == 7, let st = stocks.current(cfg.tickers) { msg["st"] = st }
             if tick % 10 == 5 {
                 aboutLock.lock()
