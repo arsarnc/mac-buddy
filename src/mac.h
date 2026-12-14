@@ -2,6 +2,8 @@
 #pragma once
 #include <Arduino.h>
 
+#define FW_VERSION "2.11.0"  // the Mac app reads this with "HELLO" (see macPoll)
+
 #define MAC_HIST  150  // seconds of history kept (detail pages show all of it)
 #define OVERVIEW  60   // seconds shown on the overview graphs
 #define MAX_CORES 16
@@ -37,7 +39,65 @@ struct MacInfo {
   long boot;  // unix time the Mac booted
 };
 
+// Weather from Open-Meteo, fetched by the Mac app (refreshed every 10 s, data every 15 min)
+#define WX_CITIES 4
+#define WX_HOURS  24
+#define WX_DAYS   5
+struct WxCity {
+  char name[24], sunrise[6], sunset[6];
+  float temp, feels, wind;
+  int16_t code, hi, lo;  // code = WMO weather code
+  uint8_t humidity, rain;  // %, today's max chance of rain
+  bool day;
+  int16_t aqi;  // US AQI (-1 = unknown)
+  float pm25;   // µg/m³
+  uint8_t firstHour, weekday;  // hour of hourly[0]; weekday of days[0] (0 = Sunday)
+  float hourTemp[WX_HOURS];
+  uint8_t hourRain[WX_HOURS], nHours;
+  struct { int16_t code, hi, lo; uint8_t rain; } days[WX_DAYS];
+  uint8_t nDays;
+};
+struct WxStats {
+  bool any;
+  bool fahrenheit;
+  char windUnit[6];
+  long updated;  // unix time of the forecast fetch
+  WxCity city[WX_CITIES];
+  uint8_t n;
+};
+
+// Stock prices from Yahoo Finance, fetched by the Mac app (refreshed every 10 s, data every minute)
+#define ST_MAX    6
+#define ST_POINTS 49
+struct Stock {
+  char sym[16], name[28], exch[20], cur[6];
+  float price, prev, hi, lo, h52, l52, vol;
+  long t, start, end;  // last trade, session start/end (unix)
+  bool open;
+  uint8_t dp;          // decimals the price is quoted with
+  float frac;          // share of the session the graph covers
+  float g[ST_POINTS];  // intraday prices, oldest first
+  uint8_t ng;
+};
+struct StockStats {
+  bool any;
+  long updated;
+  Stock s[ST_MAX];
+  uint8_t n;
+};
+
+// Settings from the Mac app (sent with every sample; defaults if the sender doesn't send them)
+#define MAX_MAIN 8
+struct BoardCfg {
+  uint8_t pages[MAX_MAIN];  // main (swipe) pages in order: 0 Mac stats, 1 Claude Code, 2 Weather, 3 Stocks
+  uint8_t nPages;
+  uint8_t bright;           // backlight %
+  uint32_t idleDimMs;       // dim after this long without a touch (0 = only when the Mac stops sending)
+  bool changed;             // pages changed since main.cpp last looked
+};
+
 struct MacStats {
+  BoardCfg cfg;
   char host[32];
   // CPU
   float cpu, cpuUser, cpuSys, load[3];
@@ -65,6 +125,10 @@ struct MacStats {
   MacInfo info;
   // Claude Code
   ClaudeStats claude;
+  // Weather
+  WxStats wx;
+  // Stocks
+  StockStats st;
   // Clock
   long tzOffset;  // Mac's UTC offset in seconds
   bool timeSet;   // clock has been set from the Mac

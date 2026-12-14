@@ -1,0 +1,62 @@
+#!/bin/bash
+# Builds "Mac Buddy.app" into app/build/ (needs only Apple's command line tools, not Xcode).
+#   ./build.sh            build
+#   ./build.sh install    build and copy to ~/Applications, then open it
+set -euo pipefail
+cd "$(dirname "$0")"
+
+VERSION="1.0.0"
+APP="build/Mac Buddy.app"
+
+swift build -c release
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$(swift build -c release --show-bin-path)/MacBuddy" "$APP/Contents/MacOS/MacBuddy"
+cat > "$APP/Contents/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleName</key><string>Mac Buddy</string>
+  <key>CFBundleDisplayName</key><string>Mac Buddy</string>
+  <key>CFBundleIdentifier</key><string>io.github.macbuddy</string>
+  <key>CFBundleExecutable</key><string>MacBuddy</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleShortVersionString</key><string>${VERSION}</string>
+  <key>CFBundleVersion</key><string>${VERSION}</string>
+  <key>LSMinimumSystemVersion</key><string>14.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+</dict>
+</plist>
+PLIST
+# Firmware for the board, so the app can install it (Settings > General > Firmware).
+# Needs PlatformIO (https://platformio.org); set SKIP_FIRMWARE=1 to build the app without it.
+PIO="$(command -v pio || echo ~/.platformio/penv/bin/pio)"
+if [[ -z "${SKIP_FIRMWARE:-}" && -x "$PIO" ]]; then
+  (cd .. && "$PIO" run -s)
+  B=../.pio/build/esp32s3-axs15231b
+  PY="$(dirname "$PIO")/python"
+  ESPTOOL=$(ls -d ~/.platformio/packages/tool-esptoolpy*/esptool.py | tail -1)
+  BOOT_APP0=$(ls -d ~/.platformio/packages/framework-arduinoespressif32*/tools/partitions/boot_app0.bin | tail -1)
+  # Same layout and flash settings as `pio run -t upload`, merged into one image written at 0x0
+  "$PY" "$ESPTOOL" --chip esp32s3 merge_bin -o "$APP/Contents/Resources/firmware.bin" \
+    --flash_mode dio --flash_freq 80m --flash_size 16MB \
+    0x0 "$B/bootloader.bin" 0x8000 "$B/partitions.bin" 0xe000 "$BOOT_APP0" 0x10000 "$B/firmware.bin" >/dev/null
+  sed -nE 's/^#define FW_VERSION "([^"]+)".*/\1/p' ../src/mac.h > "$APP/Contents/Resources/firmware-version.txt"
+  echo "Bundled firmware $(cat "$APP/Contents/Resources/firmware-version.txt")"
+else
+  echo "Skipping firmware (PlatformIO not found): the app won't be able to install it"
+fi
+
+codesign --force --sign - "$APP"  # ad-hoc signature (runs on this Mac)
+echo "Built $APP"
+
+if [[ "${1:-}" == "install" ]]; then
+  mkdir -p ~/Applications
+  pkill -x MacBuddy 2>/dev/null && sleep 1 || true
+  rm -rf ~/Applications/"Mac Buddy.app"
+  cp -R "$APP" ~/Applications/
+  open ~/Applications/"Mac Buddy.app"
+  echo "Installed to ~/Applications/Mac Buddy.app"
+fi

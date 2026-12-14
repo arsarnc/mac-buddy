@@ -1,9 +1,10 @@
 // Mac Monitor: shows live stats from a Mac on the board's screen.
 // Board: JC3248W535 (ESP32-S3, 3.5" 320x480 AXS15231B QSPI + capacitive touch)
-// Data: mac/mac_monitor.py on the Mac sends one JSON line per second over the USB cable.
+// Data: the Mac Buddy app (app/) or mac/mac_monitor.py sends one JSON line per second over the USB cable.
 // No Wi-Fi is used. The screen dims when the Mac stops sending; tap it to wake.
 // Tap a card (CPU / GPU / Memory / Network) for its detail page; tap a detail page to go back.
-// Swipe left/right on the main screen to switch to the Claude Code usage page.
+// Swipe left/right to move between the main pages chosen in the Mac app's Settings.
+// On the Weather page, tap another city at the bottom to show it. On Stocks, tap a symbol for its chart.
 // Tap the Mac name at the top for "About This Mac".
 
 #include <Arduino.h>
@@ -14,7 +15,6 @@
 #include <Arduino_GFX_Library.h>
 #include "mac.h"
 
-#define FW_VERSION "2.6.0"
 
 // ---- Pins (JC3248W535) ----
 #define LCD_CS   45
@@ -31,7 +31,6 @@
 #define W 320
 #define H 480
 
-#define BRIGHT    80  // % backlight while data is coming in
 #define DIM       8   // % when the Mac has been silent a while
 #define DIM_AFTER 60000UL
 #define WAKE_FOR  30000UL
@@ -56,16 +55,37 @@ const uint16_t CPUC   = rgb(80, 210, 130);
 const uint16_t RAMC   = rgb(175, 125, 255);
 const uint16_t GPUC   = rgb(255, 140, 60);
 const uint16_t CLAUDEC = rgb(217, 119, 87);
+const uint16_t SUNC   = rgb(255, 196, 50);
+const uint16_t CLOUDC = rgb(205, 214, 235);
+const uint16_t CLOUDK = rgb(125, 138, 170);  // dark cloud
+const uint16_t MOONC  = rgb(235, 232, 200);
+const uint16_t RAINBAR = rgb(30, 62, 115);
+const uint16_t UPC    = rgb(60, 200, 110);  // price up
+const uint16_t DOWNC  = rgb(240, 80, 80);   // price down
 
 const uint16_t LEVEL_COLOR[] = {CPUC, C_UP, C_BAD};
 const uint16_t LEVEL_FILL[] = {rgb(24, 70, 50), rgb(90, 70, 20), rgb(90, 24, 24)};
 static const char *LEVEL_NAME[] = {"NORMAL", "WARNING", "CRITICAL"};
 
 // ---- Pages ----
-enum Page { PG_OVERVIEW, PG_CPU, PG_GPU, PG_MEM, PG_NET, PG_CLAUDE, PG_INFO };
+enum Page { PG_OVERVIEW, PG_CPU, PG_GPU, PG_MEM, PG_NET, PG_CLAUDE, PG_INFO, PG_WEATHER, PG_STOCKS, PG_STOCK };
 Page page = PG_OVERVIEW;
 bool shotActive = false;  // a screenshot is being pulled: no data arrives meanwhile, so do not show "No signal"
 bool live() { return macLive() || shotActive; }
+
+// Main (swipe) pages, in the order set in the Mac app. Codes: 0 Mac stats, 1 Claude Code, 2 Weather, 3 Stocks.
+Page lastMain = PG_OVERVIEW;  // where detail pages go back to
+Page mainPage(uint8_t code) {
+  return code == 1 ? PG_CLAUDE : code == 2 ? PG_WEATHER : code == 3 ? PG_STOCKS : PG_OVERVIEW;
+}
+bool isMain(Page p) { return p == PG_OVERVIEW || p == PG_CLAUDE || p == PG_WEATHER || p == PG_STOCKS; }
+int mainCount() { return MAC.cfg.nPages ? MAC.cfg.nPages : 1; }
+Page mainAt(int i) { return MAC.cfg.nPages ? mainPage(MAC.cfg.pages[i]) : PG_OVERVIEW; }
+int mainIndex(Page p) {
+  for (int i = 0; i < mainCount(); i++)
+    if (mainAt(i) == p) return i;
+  return -1;
+}
 
 // Overview card positions (also the tap targets)
 #define CPU_Y 54
@@ -235,8 +255,8 @@ void topList(int y, int h, const char *title, const TopProc *rows, int n, const 
 void drawWaiting() {
   text(u8g2_font_helvB18_tf, TXT, W / 2, 150, "Mac Monitor", CENTER);
   text(u8g2_font_helvR10_tf, MUTED, W / 2, 176, "v" FW_VERSION, CENTER);
-  const char *lines[] = {"1. Plug this screen into your Mac", "    with the USB-C cable", "2. On the Mac, run:",
-                         "mac/run.sh", "3. Stats appear here in a second"};
+  const char *lines[] = {"1. Plug this screen into your Mac", "    with the USB-C cable", "2. On the Mac, open:",
+                         "Mac Buddy", "3. Stats appear here in a second"};
   for (int i = 0; i < 5; i++)
     text(i == 3 ? u8g2_font_helvB12_tf : u8g2_font_helvR12_tf, i == 3 ? ACCENT : MUTED, 36, 230 + i * 30, lines[i]);
 }
@@ -248,7 +268,7 @@ void drawHeader() {
   text(u8g2_font_helvB12_tf, TXT, 14, 26, MAC.host);
   chevron(20 + textWidth(u8g2_font_helvB12_tf, MAC.host), 20, MUTED);  // tap for About This Mac
   gfx->fillCircle(18, 42, 4, isLive ? CPUC : C_BAD);
-  text(u8g2_font_helvR08_tf, MUTED, 28, 46, isLive ? "USB live" : "No signal - is mac/run.sh running?");
+  text(u8g2_font_helvR08_tf, MUTED, 28, 46, isLive ? "USB live" : "No signal - is Mac Buddy running?");
   if (MAC.timeSet) {
     time_t t = time(nullptr) + MAC.tzOffset;
     struct tm tm;
@@ -260,10 +280,9 @@ void drawHeader() {
       text(u8g2_font_helvR08_tf, MUTED, 306, 46, buf, RIGHT);
     }
   }
-  for (int i = 0; i < 2; i++) {
-    bool on = (i == 0) == (page == PG_OVERVIEW);
-    gfx->fillCircle(W / 2 - 6 + i * 12, 42, 3, on ? TXT : GRID);
-  }
+  int n = mainCount(), cur = mainIndex(page);
+  if (n > 1)
+    for (int i = 0; i < n; i++) gfx->fillCircle(W / 2 - (n - 1) * 6 + i * 12, 42, 3, i == cur ? TXT : GRID);
 }
 
 void drawOverview() {
@@ -631,6 +650,440 @@ void drawClaudePage() {
   }
 }
 
+// ---- Page: Weather (forecasts from Open-Meteo, fetched by the Mac app) ----
+const char *wxText(int c) {
+  switch (c) {
+    case 0: return "Clear";
+    case 1: return "Mostly clear";
+    case 2: return "Partly cloudy";
+    case 3: return "Overcast";
+    case 45: case 48: return "Fog";
+    case 51: case 53: case 55: return "Drizzle";
+    case 56: case 57: return "Freezing drizzle";
+    case 61: return "Light rain";
+    case 63: return "Rain";
+    case 65: return "Heavy rain";
+    case 66: case 67: return "Freezing rain";
+    case 71: return "Light snow";
+    case 73: return "Snow";
+    case 75: return "Heavy snow";
+    case 77: return "Snow grains";
+    case 80: return "Light showers";
+    case 81: return "Showers";
+    case 82: return "Heavy showers";
+    case 85: case 86: return "Snow showers";
+    case 95: return "Thunderstorm";
+    case 96: case 99: return "Thunderstorm, hail";
+  }
+  return "--";
+}
+
+// Icons are built from circles and lines; s = half the icon's width.
+void cloudShape(int cx, int cy, int s, uint16_t c) {
+  gfx->fillCircle(cx - s * 45 / 100, cy + s * 10 / 100, s * 38 / 100, c);
+  gfx->fillCircle(cx + s * 5 / 100, cy - s * 15 / 100, s * 50 / 100, c);
+  gfx->fillCircle(cx + s * 50 / 100, cy + s * 12 / 100, s * 35 / 100, c);
+  gfx->fillRoundRect(cx - s * 80 / 100, cy + s * 10 / 100, s * 165 / 100, s * 38 / 100, s * 19 / 100, c);
+}
+
+void sunShape(int cx, int cy, int s) {
+  int r = s * 42 / 100;
+  gfx->fillCircle(cx, cy, r, SUNC);
+  for (int i = 0; i < 8; i++) {
+    float a = i * PI / 4, ca = cosf(a), sa = sinf(a);
+    int r1 = r + max(2, s * 14 / 100), r2 = r + max(4, s * 34 / 100);
+    for (int d = 0; d < (s > 16 ? 3 : 2); d++)
+      gfx->drawLine(cx + ca * r1 + (d == 1), cy + sa * r1 + (d == 2), cx + ca * r2 + (d == 1), cy + sa * r2 + (d == 2),
+                    SUNC);
+  }
+}
+
+void moonShape(int cx, int cy, int s, uint16_t bg) {
+  gfx->fillCircle(cx, cy, s * 48 / 100, MOONC);
+  gfx->fillCircle(cx + s * 28 / 100, cy - s * 18 / 100, s * 38 / 100, bg);
+}
+
+void wxIcon(int cx, int cy, int s, int code, bool day, uint16_t bg) {
+  bool rain = (code >= 51 && code <= 67) || (code >= 80 && code <= 82);
+  bool snow = (code >= 71 && code <= 77) || code == 85 || code == 86;
+  bool storm = code >= 95;
+  if (code == 0) {
+    if (day) sunShape(cx, cy, s);
+    else moonShape(cx, cy, s, bg);
+  } else if (code == 1 || code == 2) {
+    int k = code == 1 ? 55 : 75;
+    if (day) sunShape(cx - s * 25 / 100, cy - s * 25 / 100, s * 75 / 100);
+    else moonShape(cx - s * 25 / 100, cy - s * 25 / 100, s * 80 / 100, bg);
+    cloudShape(cx + s * 22 / 100, cy + s * 25 / 100, s * k / 100, CLOUDC);
+  } else if (code == 3) {
+    cloudShape(cx + s * 22 / 100, cy - s * 18 / 100, s * 65 / 100, CLOUDK);
+    cloudShape(cx - s * 8 / 100, cy + s * 12 / 100, s * 80 / 100, CLOUDC);
+  } else if (code == 45 || code == 48) {
+    int t = max(2, s * 12 / 100);
+    for (int i = 0; i < 4; i++) {
+      int y = cy - s * 45 / 100 + i * s * 30 / 100, inset = (i % 2) * s * 20 / 100;
+      gfx->fillRoundRect(cx - s * 80 / 100 + inset, y, s * 160 / 100 - inset, t, t / 2, CLOUDC);
+    }
+  } else if (rain || snow || storm) {
+    cloudShape(cx, cy - s * 25 / 100, s * 85 / 100, (storm || code == 65 || code == 82) ? CLOUDK : CLOUDC);
+    if (storm) {
+      gfx->fillTriangle(cx + s * 12 / 100, cy + s * 18 / 100, cx - s * 22 / 100, cy + s * 58 / 100,
+                        cx + s * 6 / 100, cy + s * 52 / 100, SUNC);
+      gfx->fillTriangle(cx - s * 6 / 100, cy + s * 46 / 100, cx + s * 22 / 100, cy + s * 46 / 100,
+                        cx - s * 12 / 100, cy + s * 95 / 100, SUNC);
+    } else {
+      for (int i = -1; i <= 1; i++) {
+        int x = cx + i * s * 38 / 100;
+        if (snow) {
+          gfx->fillCircle(x, cy + s * 50 / 100 + (i & 1) * s * 15 / 100, max(1, s * 9 / 100), TXT);
+        } else {
+          for (int d = 0; d < (s > 16 ? 3 : 2); d++)
+            gfx->drawLine(x + s * 10 / 100 + d, cy + s * 35 / 100, x - s * 10 / 100 + d, cy + s * 72 / 100, ACCENT);
+        }
+      }
+    }
+  } else {
+    cloudShape(cx, cy, s * 80 / 100, CLOUDC);
+  }
+}
+
+// US AQI bands (airnow.gov): colour, text colour, name
+struct AqiBand { int max; uint16_t bg, fg; const char *name; };
+const AqiBand AQI_BANDS[] = {
+    {50, rgb(0, 200, 90), BG, "Good"},
+    {100, rgb(250, 215, 40), BG, "Moderate"},
+    {150, rgb(255, 130, 30), BG, "Sensitive"},
+    {200, rgb(230, 40, 40), TXT, "Unhealthy"},
+    {300, rgb(150, 60, 160), TXT, "V. unhealthy"},
+    {9999, rgb(126, 0, 35), TXT, "Hazardous"},
+};
+const AqiBand &aqiBand(int aqi) {
+  for (const AqiBand &b : AQI_BANDS)
+    if (aqi <= b.max) return b;
+  return AQI_BANDS[5];
+}
+
+void fmtDeg(char *buf, size_t n, float t) { snprintf(buf, n, "%d\xC2\xB0", (int)lroundf(t)); }
+
+uint8_t wxSel = 0;  // which city is shown (tap another city at the bottom to switch)
+#define CHIP_Y 438
+struct { int x, w, idx; } chips[WX_CITIES - 1];
+int nChips = 0;
+
+void drawWeatherPage() {
+  drawHeader();
+  const WxStats &w = MAC.wx;
+  nChips = 0;
+  if (!w.any) {
+    text(u8g2_font_helvB14_tf, SUNC, W / 2, 200, "Weather", CENTER);
+    text(u8g2_font_helvR10_tf, MUTED, W / 2, 230, "Waiting for the forecast...", CENTER);
+    text(u8g2_font_helvR10_tf, MUTED, W / 2, 252, "(the Mac needs an internet connection)", CENTER);
+    return;
+  }
+  if (wxSel >= w.n) wxSel = 0;
+  const WxCity &c = w.city[wxSel];
+  char buf[48], a[16];
+
+  // Now
+  gfx->fillRoundRect(12, 54, 296, 182, 12, CARD);
+  text(u8g2_font_helvB12_tf, TXT, 24, 76, c.name);
+  if (w.updated && MAC.timeSet) {
+    fmtClock(a, sizeof(a), w.updated);
+    snprintf(buf, sizeof(buf), "Updated %s", a);
+    text(u8g2_font_helvR08_tf, MUTED, 296, 75, buf, RIGHT);
+  }
+  wxIcon(68, 124, 40, c.code, c.day, CARD);
+  snprintf(buf, sizeof(buf), "%d", (int)lroundf(c.temp));
+  text(u8g2_font_logisoso42_tn, TXT, 126, 146, buf);
+  int tx = 126 + textWidth(u8g2_font_logisoso42_tn, buf) + 5;
+  gfx->drawCircle(tx + 5, 110, 5, TXT);
+  gfx->drawCircle(tx + 5, 110, 4, TXT);
+  text(u8g2_font_helvB14_tf, TXT, tx + 13, 124, w.fahrenheit ? "F" : "C");
+  if (c.aqi >= 0) {  // air quality badge
+    const AqiBand &b = aqiBand(c.aqi);
+    const int bx = 228, bw = 68, mid = bx + bw / 2;  // captions centred under the badge
+    gfx->fillRoundRect(bx, 88, bw, 44, 10, b.bg);
+    text(u8g2_font_helvB08_tf, b.fg, mid, 101, "AQI", CENTER);
+    snprintf(buf, sizeof(buf), "%d", c.aqi);
+    text(u8g2_font_helvB14_tf, b.fg, mid, 124, buf, CENTER);
+    text(u8g2_font_helvB08_tf, b.bg, mid, 146, b.name, CENTER);
+    snprintf(buf, sizeof(buf), "PM2.5 %.0f", c.pm25);
+    text(u8g2_font_helvR08_tf, MUTED, mid, 158, buf, CENTER);
+  }
+  text(u8g2_font_helvB10_tf, TXT, 126, 170, wxText(c.code));
+  char f[12], hi[12], lo[12];
+  fmtDeg(f, sizeof(f), c.feels);
+  fmtDeg(hi, sizeof(hi), c.hi);
+  fmtDeg(lo, sizeof(lo), c.lo);
+  snprintf(buf, sizeof(buf), "Feels %s   H %s  L %s", f, hi, lo);
+  text(u8g2_font_helvR10_tf, MUTED, 126, 188, buf);
+  snprintf(buf, sizeof(buf), "%d%%", c.humidity);
+  stat(49, 194, "Humidity", buf, TXT);
+  snprintf(buf, sizeof(buf), "%.0f %s", c.wind, w.windUnit);
+  stat(123, 194, "Wind", buf, TXT);
+  snprintf(buf, sizeof(buf), "%d%%", c.rain);
+  stat(197, 194, "Rain today", buf, c.rain >= 50 ? ACCENT : TXT);
+  stat(271, 194, c.day ? "Sunset" : "Sunrise", c.day ? c.sunset : c.sunrise, TXT);
+
+  // Next 24 hours: temperature line over chance-of-rain bars
+  gfx->fillRoundRect(12, 242, 296, 92, 12, CARD);
+  text(u8g2_font_helvR08_tf, MUTED, 24, 258, "Next 24 hours");
+  gfx->fillRect(214, 250, 8, 8, ACCENT);
+  text(u8g2_font_helvR08_tf, MUTED, 296, 258, "Chance of rain", RIGHT);
+  int n = c.nHours, gx = 22, gw = 276, gy = 268, gh = 42;
+  if (n >= 2) {
+    int bw = gw / n;
+    float tMin = c.hourTemp[0], tMax = tMin;
+    int iMin = 0, iMax = 0;
+    for (int i = 1; i < n; i++) {
+      if (c.hourTemp[i] < tMin) tMin = c.hourTemp[i], iMin = i;
+      if (c.hourTemp[i] > tMax) tMax = c.hourTemp[i], iMax = i;
+    }
+    float span = max(tMax - tMin, 4.0f);
+    for (int i = 0; i < n; i++) {
+      int bh = c.hourRain[i] * gh / 100;
+      if (bh > 0) gfx->fillRect(gx + i * bw + 1, gy + gh - bh, bw - 2, bh, c.hourRain[i] >= 50 ? ACCENT : RAINBAR);
+    }
+    int px = 0, py = 0;
+    for (int i = 0; i < n; i++) {
+      int x = gx + i * bw + bw / 2;
+      int y = gy + 6 + (int)((tMax - c.hourTemp[i]) / span * (gh - 12));
+      if (i) {
+        gfx->drawLine(px, py, x, y, SUNC);
+        gfx->drawLine(px, py + 1, x, y + 1, SUNC);
+      }
+      if (i == iMax || i == iMin) {
+        fmtDeg(a, sizeof(a), c.hourTemp[i]);
+        int lx = constrain(x, gx + 10, gx + gw - 10);
+        text(u8g2_font_helvB08_tf, TXT, lx, i == iMax ? y - 4 : y + 13, a, CENTER);
+      }
+      px = x;
+      py = y;
+    }
+    for (int i = 0; i < n; i += 6) {
+      int x = gx + i * bw + bw / 2;
+      gfx->drawFastVLine(x, gy + gh + 1, 3, GRID);
+      if (i == 0) text(u8g2_font_helvR08_tf, MUTED, gx, 328, "Now");
+      else {
+        snprintf(a, sizeof(a), "%02d:00", (c.firstHour + i) % 24);
+        text(u8g2_font_helvR08_tf, MUTED, x, 328, a, CENTER);
+      }
+    }
+  }
+
+  // Next days
+  gfx->fillRoundRect(12, 340, 296, 92, 12, CARD);
+  for (int i = 0; i < c.nDays; i++) {
+    int cx = 12 + 296 * i / WX_DAYS + 296 / WX_DAYS / 2;
+    text(u8g2_font_helvB08_tf, i ? MUTED : TXT, cx, 356, i ? WD3[(c.weekday + i) % 7] : "Today", CENTER);
+    wxIcon(cx, 376, 13, c.days[i].code, true, CARD);
+    fmtDeg(a, sizeof(a), c.days[i].hi);
+    text(u8g2_font_helvB10_tf, TXT, cx, 406, a, CENTER);
+    fmtDeg(a, sizeof(a), c.days[i].lo);
+    if (c.days[i].rain >= 20) {
+      text(u8g2_font_helvR08_tf, MUTED, cx - 2, 422, a, RIGHT);
+      snprintf(buf, sizeof(buf), "%d%%", c.days[i].rain);
+      text(u8g2_font_helvR08_tf, ACCENT, cx + 2, 422, buf);
+    } else {
+      text(u8g2_font_helvR08_tf, MUTED, cx, 422, a, CENTER);
+    }
+  }
+
+  // Other cities: tap to show
+  int k = w.n - 1;
+  if (k <= 0) {
+    text(u8g2_font_helvR08_tf, MUTED, W / 2, 460, "Add more cities in Mac Buddy Settings", CENTER);
+    return;
+  }
+  int cw = (296 - 8 * (k - 1)) / k;
+  for (int j = 0, i = 0; i < w.n; i++) {
+    if (i == wxSel) continue;
+    const WxCity &o = w.city[i];
+    int x = 12 + j * (cw + 8);
+    chips[j] = {x, cw, i};
+    j++;
+    nChips = j;
+    gfx->fillRoundRect(x, CHIP_Y, cw, 36, 10, CARD);
+    char name[24];
+    strlcpy(name, o.name, sizeof(name));
+    while (strlen(name) > 3 && textWidth(u8g2_font_helvR08_tf, name) > cw - 52) name[strlen(name) - 1] = 0;
+    wxIcon(x + 16, CHIP_Y + 18, 10, o.code, o.day, CARD);
+    text(u8g2_font_helvR08_tf, MUTED, x + 32, CHIP_Y + 23, name);
+    fmtDeg(a, sizeof(a), o.temp);
+    text(u8g2_font_helvB10_tf, TXT, x + cw - 8, CHIP_Y + 24, a, RIGHT);
+  }
+}
+
+// ---- Page: Stocks (Yahoo Finance prices, fetched by the Mac app) ----
+void infoRow(int y, const char *label, const char *value);
+
+// 1234.5 -> "1,234.50"; big prices drop the decimals, small ones keep the quoted precision
+void fmtPrice(char *buf, size_t n, float v, int dp) {
+  float a = fabsf(v);
+  if (a >= 10000) dp = 0;
+  else if (a >= 1) dp = min(max(dp, 2), 2);
+  else dp = max(dp, 4);
+  char raw[24];
+  snprintf(raw, sizeof(raw), "%.*f", dp, a);
+  char *dot = strchr(raw, '.');
+  int intLen = dot ? dot - raw : strlen(raw);
+  size_t o = 0;
+  if (v < 0 && o < n - 1) buf[o++] = '-';
+  for (int i = 0; i < intLen && o < n - 1; i++) {
+    if (i && (intLen - i) % 3 == 0 && o < n - 1) buf[o++] = ',';
+    buf[o++] = raw[i];
+  }
+  for (const char *p = dot; p && *p && o < n - 1; p++) buf[o++] = *p;
+  buf[o] = 0;
+}
+
+float stChange(const Stock &s) { return s.prev > 0 ? (s.price - s.prev) / s.prev * 100 : 0; }
+
+// Intraday line; the dotted line is the previous close. Points spread over `frac` of the width.
+void stockGraph(const Stock &s, int x, int y, int w, int h, bool fill) {
+  if (s.ng < 2) return;
+  float lo = s.prev, hi = s.prev;
+  for (int i = 0; i < s.ng; i++) lo = min(lo, s.g[i]), hi = max(hi, s.g[i]);
+  float pad = max((hi - lo) * 0.08f, s.prev * 0.001f);
+  lo -= pad;
+  hi += pad;
+  auto py = [&](float v) { return y + (int)((hi - v) / (hi - lo) * (h - 1)); };
+  int base = py(s.prev);
+  for (int gx = x; gx < x + w; gx += 5) gfx->drawPixel(gx, base, MUTED);
+  bool up = s.price >= s.prev;
+  uint16_t c = up ? UPC : DOWNC, fc = up ? rgb(22, 60, 40) : rgb(70, 26, 30);
+  int used = max(2, (int)(w * s.frac));
+  int px = 0, pyv = 0;
+  for (int pass = fill ? 0 : 1; pass < 2; pass++) {
+    for (int i = 0; i < s.ng; i++) {
+      int gx = x + i * (used - 1) / (s.ng - 1), gy = py(s.g[i]);
+      if (i && pass == 0) {  // shade between the line and the previous close
+        gfx->fillTriangle(px, pyv, gx, gy, px, base, fc);
+        gfx->fillTriangle(gx, gy, gx, base, px, base, fc);
+      } else if (i) {
+        gfx->drawLine(px, pyv, gx, gy, c);
+        gfx->drawLine(px, pyv + 1, gx, gy + 1, c);
+      }
+      px = gx;
+      pyv = gy;
+    }
+  }
+  if (fill) gfx->fillCircle(px, pyv, 3, c);
+}
+
+void changeChip(int xRight, int y, int w, float pct) {
+  bool up = pct >= 0;
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%+.2f%%", pct);
+  gfx->fillRoundRect(xRight - w, y, w, 20, 6, up ? rgb(30, 120, 70) : rgb(170, 45, 45));
+  text(u8g2_font_helvB08_tf, TXT, xRight - w / 2, y + 14, buf, CENTER);
+}
+
+#define ST_Y   54
+#define ST_ROW 70
+uint8_t stockSel = 0;
+
+void drawStocksPage() {
+  drawHeader();
+  const StockStats &k = MAC.st;
+  if (!k.any) {
+    text(u8g2_font_helvB14_tf, UPC, W / 2, 200, "Stocks", CENTER);
+    text(u8g2_font_helvR10_tf, MUTED, W / 2, 230, "Waiting for prices...", CENTER);
+    text(u8g2_font_helvR10_tf, MUTED, W / 2, 252, "(the Mac needs an internet connection)", CENTER);
+    return;
+  }
+  char buf[32], name[28];
+  for (int i = 0; i < k.n; i++) {
+    const Stock &s = k.s[i];
+    int y = ST_Y + i * ST_ROW;
+    gfx->fillRoundRect(12, y, 296, ST_ROW - 4, 12, CARD);
+    text(u8g2_font_helvB12_tf, TXT, 24, y + 24, s.sym);
+    strlcpy(name, s.name, sizeof(name));
+    while (strlen(name) > 3 && textWidth(u8g2_font_helvR08_tf, name) > 100) name[strlen(name) - 1] = 0;
+    text(u8g2_font_helvR08_tf, MUTED, 24, y + 40, name);
+    gfx->fillCircle(27, y + 53, 3, s.open ? UPC : GRID);
+    text(u8g2_font_helvR08_tf, MUTED, 35, y + 57, s.open ? "Open" : "Closed");
+    stockGraph(s, 130, y + 10, 84, 46, false);
+    fmtPrice(buf, sizeof(buf), s.price, s.dp);
+    text(u8g2_font_helvB12_tf, TXT, 296, y + 26, buf, RIGHT);
+    changeChip(296, y + 36, 70, stChange(s));
+  }
+  int y = ST_Y + k.n * ST_ROW + 14;
+  if (y < 470) text(u8g2_font_helvR08_tf, MUTED, W / 2, y, "Tap a symbol for its chart", CENTER);
+}
+
+void drawStockDetail() {
+  const StockStats &k = MAC.st;
+  if (stockSel >= k.n) {
+    detailHeader("Stocks", nullptr, TXT);
+    return;
+  }
+  const Stock &s = k.s[stockSel];
+  char buf[48], a[24], b[24];
+  bool up = s.price >= s.prev;
+  fmtPrice(buf, sizeof(buf), s.price, s.dp);
+  detailHeader(s.sym, buf, TXT);
+  snprintf(buf, sizeof(buf), "%s  -  %s", s.name, s.exch);
+  if (live()) text(u8g2_font_helvR08_tf, MUTED, 34, 52, buf);
+
+  // Change + chart of today's session
+  gfx->fillRoundRect(12, 60, 296, 214, 12, CARD);
+  fmtPrice(a, sizeof(a), fabsf(s.price - s.prev), s.dp);
+  snprintf(buf, sizeof(buf), "%s%s  (%+.2f%%)", up ? "+" : "-", a, stChange(s));
+  text(u8g2_font_helvB14_tf, up ? UPC : DOWNC, 24, 86, buf);
+  gfx->fillCircle(214, 80, 4, s.open ? UPC : GRID);
+  if (s.open) strcpy(buf, "Market open");
+  else if (MAC.timeSet && s.t) {
+    fmtClock(a, sizeof(a), s.t);
+    snprintf(buf, sizeof(buf), "Closed %s", a);
+  } else strcpy(buf, "Closed");
+  text(u8g2_font_helvR08_tf, MUTED, 296, 84, buf, RIGHT);
+  gridLines(22, 100, 276, 146);
+  stockGraph(s, 22, 100, 276, 146, true);
+  if (MAC.timeSet && s.end > s.start) {
+    fmtClock(a, sizeof(a), s.start);
+    text(u8g2_font_helvR08_tf, MUTED, 22, 264, a);
+    fmtClock(a, sizeof(a), s.end);
+    text(u8g2_font_helvR08_tf, MUTED, 298, 264, a, RIGHT);
+    text(u8g2_font_helvR08_tf, MUTED, W / 2, 264, "Your time", CENTER);
+  }
+
+  // Numbers
+  gfx->fillRoundRect(12, 280, 296, 194, 12, CARD);
+  int y = 304;
+  fmtPrice(buf, sizeof(buf), s.prev, s.dp);
+  infoRow(y, "Previous close", buf);
+  y += 24;
+  fmtPrice(a, sizeof(a), s.lo, s.dp);
+  fmtPrice(b, sizeof(b), s.hi, s.dp);
+  snprintf(buf, sizeof(buf), "%s - %s", a, b);
+  infoRow(y, "Day range", s.hi > 0 ? buf : "--");
+  y += 24;
+  fmtPrice(a, sizeof(a), s.l52, s.dp);
+  fmtPrice(b, sizeof(b), s.h52, s.dp);
+  snprintf(buf, sizeof(buf), "%s - %s", a, b);
+  infoRow(y, "52-week range", s.h52 > 0 ? buf : "--");
+  y += 24;
+  fmtTok(buf, sizeof(buf), s.vol);
+  infoRow(y, "Volume", s.vol > 0 ? buf : "--");
+  y += 24;
+  infoRow(y, "Currency", s.cur[0] ? s.cur : "--");
+  y += 24;
+  if (MAC.timeSet && s.t) {
+    time_t t = s.t + MAC.tzOffset;
+    struct tm tm;
+    gmtime_r(&t, &tm);
+    snprintf(buf, sizeof(buf), "%s %d %s, %02d:%02d", WD3[tm.tm_wday], tm.tm_mday, MON3[tm.tm_mon], tm.tm_hour,
+             tm.tm_min);
+  } else strcpy(buf, "--");
+  infoRow(y, "Last trade", buf);
+  y += 24;
+  if (MAC.timeSet && k.updated) fmtClock(buf, sizeof(buf), k.updated);
+  else strcpy(buf, "--");
+  infoRow(y, "Updated", buf);
+  text(u8g2_font_helvR08_tf, MUTED, W / 2, 466, "Yahoo Finance - prices may be delayed", CENTER);
+}
+
 // ---- Page: About This Mac (tap the Mac name at the top) ----
 void laptopIcon(int x, int y, uint16_t c) {
   gfx->fillRoundRect(x + 8, y, 56, 38, 4, c);
@@ -713,6 +1166,9 @@ void render() {
       case PG_NET: drawNetDetail(); break;
       case PG_CLAUDE: drawClaudePage(); break;
       case PG_INFO: drawInfoPage(); break;
+      case PG_WEATHER: drawWeatherPage(); break;
+      case PG_STOCKS: drawStocksPage(); break;
+      case PG_STOCK: drawStockDetail(); break;
     }
   gfx->flush();
 }
@@ -724,10 +1180,12 @@ bool dimmed = false;
 
 void applyBacklight() {
   uint32_t now = millis();
-  bool active = (MAC.any ? now - MAC.lastMs < DIM_AFTER : now < DIM_AFTER) ||
-                (wokenAt && now - wokenAt < WAKE_FOR);
+  uint32_t idle = MAC.cfg.idleDimMs;
+  bool sending = MAC.any ? now - MAC.lastMs < DIM_AFTER : now < DIM_AFTER;
+  bool touched = idle && now - wokenAt < idle;  // wokenAt = last touch
+  bool active = (sending && (!idle || touched)) || (wokenAt && now - wokenAt < WAKE_FOR);
   dimmed = !active;
-  int target = (active ? BRIGHT : DIM) * 255 / 100;
+  int target = (active ? max((int)MAC.cfg.bright, DIM) : DIM) * 255 / 100;
   if (duty == target) return;
   if (duty < 0) duty = target;
   else {  // smooth fade
@@ -755,12 +1213,22 @@ bool readTouch(int &x, int &y) {
 
 void handleTap(int x, int y) {
   if (!MAC.any) return;
-  if ((page == PG_OVERVIEW || page == PG_CLAUDE) && y < 36 && x < 220) {  // Mac name: About This Mac
+  if (isMain(page) && y < 36 && x < 220) {  // Mac name: About This Mac
     page = PG_INFO;
+  } else if (page == PG_WEATHER) {
+    int i = 0;
+    while (i < nChips && !(y >= CHIP_Y && x >= chips[i].x && x < chips[i].x + chips[i].w)) i++;
+    if (i == nChips) return;
+    wxSel = chips[i].idx;
+  } else if (page == PG_STOCKS) {
+    int i = (y - ST_Y) / ST_ROW;
+    if (y < ST_Y || i >= MAC.st.n) return;
+    stockSel = i;
+    page = PG_STOCK;
   } else if (page == PG_CLAUDE) {
     return;
-  } else if (page != PG_OVERVIEW) {  // anywhere on a detail page goes back
-    page = PG_OVERVIEW;
+  } else if (!isMain(page)) {  // anywhere on a detail page goes back
+    page = lastMain;
   } else if (y >= CPU_Y && y < CPU_Y + CPU_H) {
     page = PG_CPU;
   } else if (y >= GPU_Y && y < GPU_Y + GPU_H) {
@@ -795,9 +1263,13 @@ void pollTouch() {
     down = false;
     int dx = lx - sx, dy = ly - sy;
     if (wakeOnly) return;
-    if (abs(dx) > 60 && abs(dx) > abs(dy) && (page == PG_OVERVIEW || page == PG_CLAUDE) && MAC.any) {
-      page = page == PG_OVERVIEW ? PG_CLAUDE : PG_OVERVIEW;  // swipe between the two main pages
-      render();
+    if (abs(dx) > 60 && abs(dx) > abs(dy) && isMain(page) && MAC.any) {
+      int n = mainCount(), i = max(0, mainIndex(page));
+      Page next = mainAt((i + (dx < 0 ? 1 : n - 1)) % n);  // swipe left = next page
+      if (next != page) {
+        page = next;
+        render();
+      }
     } else if (abs(dx) < 40 && abs(dy) < 40) {
       handleTap(sx, sy);
     }
@@ -815,7 +1287,7 @@ void shotService() {
   if (shotRequest >= 0) {
     if (!shotActive) shotSaved = page;
     shotActive = true;
-    page = (Page)constrain((int)shotRequest, 0, (int)PG_INFO);
+    page = (Page)constrain((int)shotRequest, 0, (int)PG_STOCK);
     shotRequest = -1;
     render();
     Serial.printf("SHOT %d %d\n", W, H);
@@ -873,6 +1345,15 @@ void loop() {
   bool fresh = macPoll();
   shotService();
   if (shotActive) return;  // hold the captured page still until the Mac has it
+
+  if (MAC.cfg.changed) {  // pages changed in the Mac app's Settings
+    MAC.cfg.changed = false;
+    static bool first = true;  // first settings after start-up: open the first page
+    if (isMain(page) && (first || mainIndex(page) < 0)) page = mainAt(0);
+    first = false;
+    if (mainIndex(lastMain) < 0) lastMain = mainAt(0);
+  }
+  if (isMain(page)) lastMain = page;
 
   static uint32_t lastTouchPoll = 0;
   if (millis() - lastTouchPoll >= 20) {

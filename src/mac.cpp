@@ -2,11 +2,13 @@
 #include <ArduinoJson.h>
 #include <sys/time.h>
 
-MacStats MAC = {};
+MacStats MAC = {{{0, 1}, 2, 80, 0, false}};
 volatile int shotRequest = -1, rowsY = -1, rowsN = 0;
 volatile bool shotDone = false;
 
-static char line[3072];
+#define MAX_PAGE_CODE 3
+
+static char line[4096];
 static size_t len = 0;
 
 static uint8_t readTop(JsonArrayConst arr, TopProc *out) {
@@ -25,6 +27,21 @@ static void handleLine() {
   if (deserializeJson(doc, line, len) || !doc["mac"].is<int>()) return;
 
   strlcpy(MAC.host, doc["host"] | "Mac", sizeof(MAC.host));
+
+  JsonObjectConst cfg = doc["cfg"];
+  if (!cfg.isNull()) {
+    BoardCfg &b = MAC.cfg;
+    uint8_t pages[MAX_MAIN], n = 0;
+    for (JsonVariantConst v : cfg["pg"].as<JsonArrayConst>())
+      if (n < MAX_MAIN && v.as<int>() >= 0 && v.as<int>() <= MAX_PAGE_CODE) pages[n++] = v.as<int>();
+    if (n != b.nPages || memcmp(pages, b.pages, n)) {
+      memcpy(b.pages, pages, n);
+      b.nPages = n;
+      b.changed = true;
+    }
+    b.bright = constrain(cfg["br"] | 80, 5, 100);
+    b.idleDimMs = (uint32_t)(cfg["idle"] | 0) * 1000UL;
+  }
 
   MAC.cpu = doc["cpu"] | 0.0f;
   MAC.cpuUser = doc["cu"] | 0.0f;
@@ -130,6 +147,84 @@ static void handleLine() {
     c.any = true;
   }
 
+  JsonObjectConst wx = doc["wx"];
+  if (!wx.isNull()) {
+    WxStats &w = MAC.wx;
+    w.fahrenheit = !strcmp(wx["u"] | "C", "F");
+    strlcpy(w.windUnit, wx["wu"] | "km/h", sizeof(w.windUnit));
+    w.updated = wx["up"] | 0L;
+    w.n = 0;
+    for (JsonObjectConst c : wx["c"].as<JsonArrayConst>()) {
+      if (w.n >= WX_CITIES) break;
+      WxCity &x = w.city[w.n++];
+      strlcpy(x.name, c["n"] | "?", sizeof(x.name));
+      strlcpy(x.sunrise, c["sr"] | "", sizeof(x.sunrise));
+      strlcpy(x.sunset, c["ss"] | "", sizeof(x.sunset));
+      x.temp = c["t"] | 0.0f;
+      x.feels = c["f"] | 0.0f;
+      x.wind = c["w"] | 0.0f;
+      x.code = c["c"] | 0;
+      x.day = c["d"] | 1;
+      x.humidity = c["hm"] | 0;
+      x.aqi = c["aq"] | -1;
+      x.pm25 = c["pm"] | 0.0f;
+      x.firstHour = c["h0"] | 0;
+      x.weekday = c["wd"] | 0;
+      x.nHours = 0;
+      for (JsonVariantConst v : c["ht"].as<JsonArrayConst>())
+        if (x.nHours < WX_HOURS) x.hourTemp[x.nHours++] = v.as<float>();
+      int i = 0;
+      for (JsonVariantConst v : c["hp"].as<JsonArrayConst>())
+        if (i < WX_HOURS) x.hourRain[i++] = v.as<int>();
+      for (; i < WX_HOURS; i++) x.hourRain[i] = 0;
+      x.nDays = 0;
+      for (JsonArrayConst d : c["dy"].as<JsonArrayConst>()) {
+        if (x.nDays >= WX_DAYS) break;
+        auto &dd = x.days[x.nDays++];
+        dd.code = d[0] | 0;
+        dd.hi = d[1] | 0;
+        dd.lo = d[2] | 0;
+        dd.rain = d[3] | 0;
+      }
+      x.hi = x.nDays ? x.days[0].hi : (int)x.temp;
+      x.lo = x.nDays ? x.days[0].lo : (int)x.temp;
+      x.rain = x.nDays ? x.days[0].rain : 0;
+    }
+    w.any = w.n > 0;
+  }
+
+  JsonObjectConst st = doc["st"];
+  if (!st.isNull()) {
+    StockStats &k = MAC.st;
+    k.updated = st["up"] | 0L;
+    k.n = 0;
+    for (JsonObjectConst q : st["s"].as<JsonArrayConst>()) {
+      if (k.n >= ST_MAX) break;
+      Stock &s = k.s[k.n++];
+      strlcpy(s.sym, q["s"] | "?", sizeof(s.sym));
+      strlcpy(s.name, q["n"] | "", sizeof(s.name));
+      strlcpy(s.exch, q["x"] | "", sizeof(s.exch));
+      strlcpy(s.cur, q["cur"] | "", sizeof(s.cur));
+      s.price = q["p"] | 0.0f;
+      s.prev = q["pc"] | s.price;
+      s.hi = q["hi"] | 0.0f;
+      s.lo = q["lo"] | 0.0f;
+      s.h52 = q["h52"] | 0.0f;
+      s.l52 = q["l52"] | 0.0f;
+      s.vol = q["v"] | 0.0f;
+      s.t = q["t"] | 0L;
+      s.start = q["ts"] | 0L;
+      s.end = q["te"] | 0L;
+      s.open = q["o"] | 0;
+      s.dp = constrain(q["dp"] | 2, 0, 6);
+      s.frac = constrain(q["fr"] | 1.0f, 0.02f, 1.0f);
+      s.ng = 0;
+      for (JsonVariantConst v : q["g"].as<JsonArrayConst>())
+        if (s.ng < ST_POINTS) s.g[s.ng++] = v.as<float>();
+    }
+    k.any = k.n > 0;
+  }
+
   MAC.bat = doc["bat"] | -1;
   MAC.charging = doc["chg"] | 0;
   MAC.onAC = doc["ac"] | 0;
@@ -174,6 +269,8 @@ bool macPoll() {
           rowsN = n;
           rowsY = y;
         }
+      } else if (!strcmp(line, "HELLO")) {  // the Mac app checks this board runs Mac Buddy
+        Serial.printf("MACBUDDY %s\n", FW_VERSION);
       } else if (!strcmp(line, "DONE")) {
         shotDone = true;
       }
