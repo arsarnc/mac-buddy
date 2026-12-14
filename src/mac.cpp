@@ -179,6 +179,7 @@ static void handleLine() {
       x.humidity = c["hm"] | 0;
       x.aqi = c["aq"] | -1;
       x.tz = c["tz"] | 0L;
+      x.here = c["cur"] | false;
       x.pm25 = c["pm"] | 0.0f;
       x.firstHour = c["h0"] | 0;
       x.weekday = c["wd"] | 0;

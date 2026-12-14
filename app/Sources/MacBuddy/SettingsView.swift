@@ -230,17 +230,47 @@ struct BoardSection: View {
 }
 
 /// City list (first = shown first on the board), search to add, °C / °F.
+/// Location status for Settings (LocationService calls back on the main thread).
+final class LocationStatus: ObservableObject {
+    @Published var text = ""
+    init() {
+        LocationService.shared.onChange = { [weak self] in self?.refresh() }
+        refresh()
+    }
+    func refresh() {
+        let s = LocationService.shared
+        switch s.status {
+        case .off: text = ""
+        case .asking: text = "Waiting for you to allow Location access…"
+        case .denied: text = "Location access is off: System Settings > Privacy & Security > Location Services"
+        case .locating: text = "Finding your location…"
+        case .ok: text = s.city.map { "Now: " + $0.name + ($0.detail.isEmpty ? "" : " (" + $0.detail + ")") } ?? ""
+        }
+    }
+}
+
 struct WeatherSection: View {
     @ObservedObject var settings: AppSettings
     @StateObject private var model = CitySearch()
+    @StateObject private var location = LocationStatus()
 
     var body: some View {
         Section {
+            Toggle(isOn: $settings.useLocation) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Use my current location")
+                    Text(location.text.isEmpty ? "Shown first on the board, and follows you when you move" : location.text)
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .onChange(of: settings.useLocation) { _, on in
+                LocationService.shared.setEnabled(on && !settings.pagesOff.contains("weather"))
+            }
             ForEach(Array(settings.cities.enumerated()), id: \.element.id) { i, city in
                 HStack(spacing: 10) {
-                    Image(systemName: i == 0 ? "star.fill" : "mappin")
+                    Image(systemName: i == 0 && !settings.useLocation ? "star.fill" : "mappin")
                         .frame(width: 20)
-                        .foregroundStyle(i == 0 ? Color.yellow : Color.secondary)
+                        .foregroundStyle(i == 0 && !settings.useLocation ? Color.yellow : Color.secondary)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(city.name)
                         Text(city.detail).font(.caption).foregroundStyle(.secondary)
@@ -258,7 +288,7 @@ struct WeatherSection: View {
                     .buttonStyle(.borderless)
                 }
             }
-            if settings.cities.count < WeatherService.maxCities {
+            if settings.cities.count < WeatherService.maxCities - (settings.useLocation ? 1 : 0) {
                 HStack {
                     TextField("Add a city", text: $model.query, prompt: Text("Search for a city, e.g. Chiang Mai"))
                         .onSubmit(model.run)

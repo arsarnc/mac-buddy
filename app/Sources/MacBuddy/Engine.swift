@@ -260,7 +260,13 @@ final class Engine: ObservableObject {
                 msg["ip"] = cfg.anonymize && !net.ip.isEmpty ? "192.168.1.42" : net.ip
                 msg["cl"] = claude.summary(anonymize: cfg.anonymize)
             }
-            if tick % 10 == 3, let wx = weather.current(cities: cfg.cities, fahrenheit: cfg.fahrenheit) {
+            LocationService.shared.setEnabled(cfg.useLocation && cfg.pages.contains(2))
+            var cities = cfg.cities
+            if cfg.useLocation, var here = LocationService.shared.city {
+                if cfg.anonymize { here.name = "Current location" }
+                cities = Array(([here] + cities).prefix(WeatherService.maxCities))
+            }
+            if tick % 10 == 3, let wx = weather.current(cities: cities, fahrenheit: cfg.fahrenheit) {
                 msg["wx"] = wx
             }
             let (np, art) = nowPlaying.current()

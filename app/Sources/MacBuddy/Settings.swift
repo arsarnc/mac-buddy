@@ -62,6 +62,7 @@ final class AppSettings: ObservableObject {
     @Published var menuIcon: String { didSet { d.set(menuIcon, forKey: "menuIcon") } }
     @Published var cities: [City] { didSet { d.set(try? JSONEncoder().encode(cities), forKey: "cities") } }
     @Published var fahrenheit: Bool { didSet { d.set(fahrenheit, forKey: "fahrenheit") } }
+    @Published var useLocation: Bool { didSet { d.set(useLocation, forKey: "useLocation") } }
     @Published var tickers: [Ticker] { didSet { d.set(try? JSONEncoder().encode(tickers), forKey: "tickers") } }
     @Published var openAtLogin: Bool {
         didSet {
@@ -87,6 +88,7 @@ final class AppSettings: ObservableObject {
         menuIcon = d.string(forKey: "menuIcon") ?? "display"
         cities = BoardConfig.savedCities(d)
         fahrenheit = d.bool(forKey: "fahrenheit")
+        useLocation = d.bool(forKey: "useLocation")
         tickers = BoardConfig.saved(d, "tickers")
         openAtLogin = SMAppService.mainApp.status == .enabled
     }
@@ -118,6 +120,7 @@ struct BoardConfig {
     var anonymize: Bool
     var cities: [City]
     var fahrenheit: Bool
+    var useLocation: Bool
     var tickers: [Ticker]
 
     static func savedCities(_ d: UserDefaults) -> [City] { saved(d, "cities") }
@@ -135,12 +138,14 @@ struct BoardConfig {
         for p in PageKind.all where !order.contains(p.id) && !off.contains(p.id) { pages.append(p.code) }
         let cities = savedCities(d)
         let tickers: [Ticker] = saved(d, "tickers")
-        if cities.isEmpty { pages.removeAll { $0 == 2 } }  // nothing to show yet
+        let useLocation = d.bool(forKey: "useLocation")
+        if cities.isEmpty && !useLocation { pages.removeAll { $0 == 2 } }  // nothing to show yet
         if tickers.isEmpty { pages.removeAll { $0 == 3 } }
         return BoardConfig(pages: pages, brightness: d.object(forKey: "brightness") as? Int ?? 80,
                            idleDim: d.integer(forKey: "idleDim"), homeAfter: d.integer(forKey: "homeAfter"),
                            anonymize: d.bool(forKey: "anonymize"),
-                           cities: cities, fahrenheit: d.bool(forKey: "fahrenheit"), tickers: tickers)
+                           cities: cities, fahrenheit: d.bool(forKey: "fahrenheit"), useLocation: useLocation,
+                           tickers: tickers)
     }
 
     var json: [String: Any] {

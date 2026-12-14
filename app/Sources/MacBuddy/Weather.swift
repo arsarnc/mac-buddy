@@ -6,6 +6,7 @@ struct City: Codable, Hashable, Identifiable {
     var detail: String  // "Chiang Mai, Thailand"
     var lat: Double
     var lon: Double
+    var current: Bool? = nil  // the Mac's current location (not saved)
 
     var id: String { String(format: "%.3f,%.3f", lat, lon) }
 
@@ -43,7 +44,7 @@ final class WeatherService {
     /// The latest forecast for these settings, or nil while the first one is loading.
     func current(cities: [City], fahrenheit: Bool) -> [String: Any]? {
         guard !cities.isEmpty else { return nil }
-        let key = cities.map(\.id).joined(separator: ";") + (fahrenheit ? "F" : "C")
+        let key = cities.map { $0.id + $0.name }.joined(separator: ";") + (fahrenheit ? "F" : "C")
         lock.lock()
         defer { lock.unlock() }
         if fetchingKey == nil && (key != payloadKey || Date() >= nextFetch) {
@@ -114,6 +115,7 @@ final class WeatherService {
         }
         var out: [String: Any] = [
             "n": city.name,
+            "cur": city.current == true,
             "tz": o["utc_offset_seconds"] as? Int ?? 0,  // for the Clock page's world clocks
             "t": round1(cur["temperature_2m"] as? Double ?? 0),
             "f": round1(cur["apparent_temperature"] as? Double ?? 0),

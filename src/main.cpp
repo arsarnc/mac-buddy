@@ -716,6 +716,11 @@ void drawClaudePage() {
   }
 }
 
+// Location arrow (like the Mac's), tip at top right, fits in a size x size box at (x, y)
+void hereIcon(int x, int y, int size, uint16_t c) {
+  gfx->fillTriangle(x, y + size * 4 / 10, x + size, y, x + size * 6 / 10, y + size, c);
+}
+
 // ---- Page: Weather (forecasts from Open-Meteo, fetched by the Mac app) ----
 const char *wxText(int c) {
   switch (c) {
@@ -852,7 +857,12 @@ void drawWeatherPage() {
 
   // Now
   gfx->fillRoundRect(12, 54, 296, 182, 12, CARD);
-  text(u8g2_font_helvB12_tf, TXT, 24, 76, c.name);
+  if (c.here) {
+    hereIcon(24, 64, 12, ACCENT);
+    text(u8g2_font_helvB12_tf, TXT, 42, 76, c.name);
+  } else {
+    text(u8g2_font_helvB12_tf, TXT, 24, 76, c.name);
+  }
   if (w.updated && MAC.timeSet) {
     fmtClock(a, sizeof(a), w.updated);
     snprintf(buf, sizeof(buf), "Updated %s", a);

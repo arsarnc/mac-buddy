@@ -2,7 +2,7 @@
 #pragma once
 #include <Arduino.h>
 
-#define FW_VERSION "2.16.2"  // the Mac app reads this with "HELLO" (see macPoll)
+#define FW_VERSION "2.17.0"  // the Mac app reads this with "HELLO" (see macPoll)
 
 #define MAC_HIST  150  // seconds of history kept (detail pages show all of it)
 #define OVERVIEW  60   // seconds shown on the overview graphs
@@ -51,6 +51,7 @@ struct WxCity {
   bool day;
   int16_t aqi;  // US AQI (-1 = unknown)
   long tz;      // the city's UTC offset in seconds (Clock page)
+  bool here;    // the Mac's current location
   float pm25;   // µg/m³
   uint8_t firstHour, weekday;  // hour of hourly[0]; weekday of days[0] (0 = Sunday)
   float hourTemp[WX_HOURS];

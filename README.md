@@ -59,7 +59,7 @@ Screenshots are read straight from the board's frame buffer, with names hidden (
 |---|---|
 | **General** | Board status and firmware (install / update / erase), brightness, when to dim, menu bar icon (including live CPU %), open at login, hide the Mac name / IP / project names |
 | **Pages** | Turn main pages on or off and set their swipe order |
-| **Weather** | Search and add up to 4 cities (the first is shown first), °C / km/h or °F / mph |
+| **Weather** | Use your current location (shown first, follows you when you move), search and add up to 4 cities, °C / km/h or °F / mph |
 | **Stocks** | Search and add up to 6 symbols by company name or symbol, e.g. `Apple`, `PTT.BK`, `BTC-USD` |
 
 The Weather and Stocks pages only appear on the board once you've added a city or a symbol.
@@ -177,6 +177,9 @@ Everything is read without admin rights (no `sudo`).
 - Weather and air quality: [Open-Meteo](https://open-meteo.com) forecast, geocoding and air-quality
   APIs (free, no account), every 15 minutes. Air quality is the CAMS model, so it can differ from
   nearby monitoring stations.
+- Current location (optional, Settings > Weather): macOS Location Services, checked every 15 minutes.
+  The coordinates are rounded to about 1 km before they're sent to Open-Meteo, and aren't saved; the
+  place name comes from Apple's geocoder. With names hidden, the board shows "Current location".
 - Now Playing: Apple Music and Spotify through AppleScript, only while they're already running.
   The first time, macOS asks to let Mac Buddy control them (System Settings → Privacy & Security →
   Automation). Turn the page off in Settings and they're never asked. Artwork is sent to the board
@@ -211,6 +214,7 @@ app/Sources/MacBuddy/ the menu bar app (SwiftUI):
   SystemStats.swift     CPU, memory, GPU, temperature, network, battery, disk, top apps
   ClaudeUsage.swift     Claude Code usage from its local logs
   Weather.swift         Open-Meteo forecast + air quality
+  Location.swift        current location for Weather (Location Services)
   Stocks.swift          Yahoo Finance prices
   NowPlaying.swift      Apple Music / Spotify track, artwork and controls
   CalendarEvents.swift  today's and tomorrow's events (EventKit)

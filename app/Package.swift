@@ -14,6 +14,7 @@ let package = Package(
                 .linkedFramework("SystemConfiguration"),
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("EventKit"),
+                .linkedFramework("CoreLocation"),
             ]
         )
     ]
