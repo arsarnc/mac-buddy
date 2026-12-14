@@ -14,7 +14,10 @@ final class Engine: ObservableObject {
 
     @Published private(set) var state: State = .waiting
     @Published private(set) var lastMessage: String?
-    @Published private(set) var cpu = 0  // total CPU %, for the menu bar
+    /// Total CPU % for the menu bar icon. Kept apart from the engine's own @Published values: it changes
+    /// every second, and anything watching the engine (the menu) would be rebuilt each time, closing
+    /// an open submenu.
+    let meter = CPUMeter()
     @Published private(set) var boardVersion: String?  // firmware version the board reported
     @Published private(set) var flashProgress: Double?  // 0...1 while installing / erasing
 
@@ -212,7 +215,7 @@ final class Engine: ObservableObject {
 
             let c = cpu.sample()
             let pct = Int(c.total.rounded())
-            DispatchQueue.main.async { if self.cpu != pct { self.cpu = pct } }
+            DispatchQueue.main.async { if self.meter.cpu != pct { self.meter.cpu = pct } }
             let mem = MemoryStats.read()
             let gpu = GPUStats.read()
             let disk = diskUsage()
@@ -337,4 +340,8 @@ final class Engine: ObservableObject {
             }
         }
     }
+}
+
+final class CPUMeter: ObservableObject {
+    @Published var cpu = 0
 }

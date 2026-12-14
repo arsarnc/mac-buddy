@@ -40,7 +40,7 @@ struct MacBuddyApp: App {
         MenuBarExtra {
             MenuContent(engine: engine, settings: settings)
         } label: {
-            MenuBarLabel(engine: engine, settings: settings)
+            MenuBarLabel(engine: engine, meter: engine.meter, settings: settings)
         }
 
         Window("Mac Buddy Settings", id: "settings") {
@@ -54,6 +54,7 @@ struct MacBuddyApp: App {
 /// The icon picked in Settings (with the live CPU % if chosen); a warning icon while no board is connected.
 struct MenuBarLabel: View {
     @ObservedObject var engine: Engine
+    @ObservedObject var meter: CPUMeter
     @ObservedObject var settings: AppSettings
 
     var body: some View {
@@ -63,7 +64,7 @@ struct MenuBarLabel: View {
         } else if icon.showsCPU {
             HStack(spacing: 3) {
                 Image(systemName: icon.symbol)
-                Text("\(engine.cpu)%").monospacedDigit()
+                Text("\(meter.cpu)%").monospacedDigit()
             }
         } else {
             Image(systemName: icon.symbol)
