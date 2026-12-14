@@ -105,7 +105,34 @@ int mainIndex(Page p) {
 // ---- Text ----
 enum Align { LEFT, CENTER, RIGHT };
 
+#define THAI_FONT u8g2_font_etl16thai_t
+
+// Thai vowel and tone marks above/below a letter (U+0E31, U+0E34-0E3A, U+0E47-0E4E), 3 bytes in UTF-8.
+// The font gives them a full 8 px advance but draws them inside the previous letter's cell, so
+// they must be drawn at that letter's position and must not add width.
+bool thaiMark(const char *p) {
+  if ((uint8_t)p[0] != 0xE0 || (uint8_t)p[1] != 0xB8 && (uint8_t)p[1] != 0xB9) return false;
+  int cp = 0x0E00 + (((uint8_t)p[1] & 0x03) << 6) + ((uint8_t)p[2] & 0x3F);
+  return cp == 0x0E31 || (cp >= 0x0E34 && cp <= 0x0E3A) || (cp >= 0x0E47 && cp <= 0x0E4E);
+}
+
+// s without the Thai marks (into out), for measuring
+const char *withoutMarks(const char *s, char *out, size_t n) {
+  size_t o = 0;
+  for (const char *p = s; *p && o + 1 < n;) {
+    if (thaiMark(p)) {
+      p += 3;
+      continue;
+    }
+    out[o++] = *p++;
+  }
+  out[o] = 0;
+  return out;
+}
+
 int16_t textWidth(const uint8_t *font, const char *s) {
+  char plain[96];
+  if (font == THAI_FONT) s = withoutMarks(s, plain, sizeof(plain));
   gfx->setFont(font);
   int16_t x1, y1;
   uint16_t w, h;
@@ -115,6 +142,8 @@ int16_t textWidth(const uint8_t *font, const char *s) {
 
 // Left edge of the ink relative to the cursor (some glyphs start a few pixels right of it)
 int16_t textLeft(const uint8_t *font, const char *s) {
+  char plain[96];
+  if (font == THAI_FONT) s = withoutMarks(s, plain, sizeof(plain));
   gfx->setFont(font);
   int16_t x1, y1;
   uint16_t w, h;
@@ -131,7 +160,27 @@ void text(const uint8_t *font, uint16_t color, int x, int y, const char *s, Alig
   gfx->setFont(font);
   gfx->setTextColor(color);
   gfx->setCursor(x, y);
-  gfx->print(s);
+  if (font != THAI_FONT) {
+    gfx->print(s);
+    return;
+  }
+  // One character at a time; a mark goes back to the start of the letter before it
+  int16_t baseX = x;
+  for (const char *p = s; *p;) {
+    int len = ((uint8_t)*p < 0x80) ? 1 : ((uint8_t)*p >= 0xF0) ? 4 : ((uint8_t)*p >= 0xE0) ? 3 : 2;
+    char one[5] = {0};
+    for (int i = 0; i < len && p[i]; i++) one[i] = p[i];
+    if (thaiMark(p)) {
+      int16_t after = gfx->getCursorX();
+      gfx->setCursor(baseX, y);
+      gfx->print(one);
+      gfx->setCursor(after, y);
+    } else {
+      baseX = gfx->getCursorX();
+      gfx->print(one);
+    }
+    p += len;
+  }
 }
 
 static const char *WD3[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
@@ -1106,8 +1155,7 @@ void drawStockDetail() {
 #define ART_Y 58
 #define NP_BTN_Y 418  // centre line of the prev / play / next buttons
 
-// Text that isn't plain ASCII (Thai titles etc.) uses this font: the Helvetica fonts are Latin only
-#define THAI_FONT u8g2_font_etl16thai_t
+// Text that isn't plain ASCII (Thai titles etc.) uses THAI_FONT: the Helvetica fonts are Latin only
 bool ascii(const char *s) {
   for (; *s; s++)
     if (*s & 0x80) return false;
