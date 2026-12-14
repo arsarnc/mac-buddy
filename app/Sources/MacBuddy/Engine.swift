@@ -138,7 +138,7 @@ final class Engine: ObservableObject {
         let stocks = StockService()
         let nowPlaying = NowPlayingService()
         nowPlaying.start()
-        var artSent: (id: UInt32, at: Date)?
+        var artSent: UInt32?   // artwork last sent; resent only when the board asks ("ARTNEED <id>")
         var input: [UInt8] = []  // lines from the board ("NP next", ...)
         let host = computerName()
         _ = cpu.sample()
@@ -263,8 +263,8 @@ final class Engine: ObservableObject {
                     try? line.write(toFile: dump, atomically: true, encoding: .utf8)
                 }
                 try p.write(line)
-                // Artwork (raw RGB565) when the track changes, and every 20 s in case the board restarted
-                if cfg.pages.contains(4), let art, artSent?.id != art.id || Date().timeIntervalSince(artSent!.at) > 20 {
+                // Artwork (raw RGB565) when the track changes, or when the board asks for it
+                if cfg.pages.contains(4), let art, artSent != art.id {
                     let n = NowPlayingService.artSize
                     try p.write("ART \(art.id) \(n) \(n) \(art.data.count)\n")
                     // 4 KB at a time, each acknowledged, so the board's receive buffer never overflows
@@ -279,7 +279,7 @@ final class Engine: ObservableObject {
                         let sum = art.data.reduce(UInt32(0)) { $0 &+ UInt32($1) }
                         try? "sent \(sent) of \(art.data.count) sum \(sum)\n".write(toFile: dump + ".sent", atomically: true, encoding: .utf8)
                     }
-                    artSent = (art.id, Date())  // on failure, the 20 s resend tries again
+                    artSent = art.id  // if it didn't arrive, the board asks again
                 }
                 // The board's buttons; everything else it prints is log output
                 input += p.readAvailable()
@@ -287,6 +287,7 @@ final class Engine: ObservableObject {
                     let l = String(decoding: input[..<nl], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)  // the board ends lines with \r\n
                     input.removeSubrange(...nl)
                     if l.hasPrefix("NP ") { nowPlaying.command(String(l.dropFirst(3))) }
+                    if l.hasPrefix("ARTNEED ") { artSent = nil }  // board restarted or missed it
                     if let dump = ProcessInfo.processInfo.environment["MAC_BUDDY_DUMP"],
                        let h = FileHandle(forWritingAtPath: dump + ".board") ?? {
                            FileManager.default.createFile(atPath: dump + ".board", contents: nil)

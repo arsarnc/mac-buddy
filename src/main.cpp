@@ -1459,6 +1459,7 @@ void setup() {
 
 void loop() {
   bool fresh = macPoll();
+  macArtCheck();
   shotService();
   if (shotActive) return;  // hold the captured page still until the Mac has it
 

@@ -222,7 +222,8 @@ Then the Mac sends one JSON line per second over USB serial (115200): stats, the
 settings (`cfg`: pages, brightness, dimming). Every 10 seconds it adds Claude Code usage (`cl`),
 weather (`wx`) and stocks (`st`). Now Playing (`np`) comes every second; its artwork follows
 as `ART <id> <w> <h> <bytes>` plus raw pixels in 4 KB chunks, each acknowledged with
-`ARTACK <bytes>` so the board's receive buffer never overflows, and the board's buttons send back `NP prev`,
+`ARTACK <bytes>` so the board's receive buffer never overflows. It's sent when the track changes,
+or when the board asks with `ARTNEED <id>` (e.g. after a restart). The board's buttons send back `NP prev`,
 `NP playpause` or `NP next`. The board keeps 150 seconds of history for the graphs. See
 `app/Sources/MacBuddy/Engine.swift` and `src/mac.cpp`.
 

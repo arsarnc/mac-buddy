@@ -2,7 +2,7 @@
 #pragma once
 #include <Arduino.h>
 
-#define FW_VERSION "2.13.1"  // the Mac app reads this with "HELLO" (see macPoll)
+#define FW_VERSION "2.14.0"  // the Mac app reads this with "HELLO" (see macPoll)
 
 #define MAC_HIST  150  // seconds of history kept (detail pages show all of it)
 #define OVERVIEW  60   // seconds shown on the overview graphs
@@ -98,7 +98,7 @@ struct NowPlaying {
 };
 #define ART_MAX 200
 #define ART_CHUNK 4096  // the Mac sends artwork in chunks this size and waits for "ARTACK <bytes>"
-extern uint16_t *artPixels;  // ART_MAX x ART_MAX, in PSRAM
+extern uint16_t *artPixels;  // ART_MAX x ART_MAX, in PSRAM: the artwork on screen (the next one loads into a second buffer)
 extern volatile uint32_t artLoadedId;
 extern volatile uint16_t artW, artH;
 
@@ -161,6 +161,8 @@ extern MacStats MAC;
 
 // Reads pending serial bytes; returns true when a new sample was parsed.
 bool macPoll();
+// Asks the Mac for missing Now Playing artwork (call from loop()).
+void macArtCheck();
 // True if a sample arrived in the last few seconds.
 bool macLive();
 // Screenshot requests from the Mac (main.cpp handles and clears them):

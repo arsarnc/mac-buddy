@@ -11,6 +11,8 @@ volatile bool shotDone = false;
 static char line[4096];
 
 uint16_t *artPixels = nullptr;
+static uint16_t *artBack = nullptr;  // receives the next artwork; swapped in when complete, so the old one stays up
+static uint32_t artNeedAt = 0;
 volatile uint32_t artLoadedId = 0;
 volatile uint16_t artW = 0, artH = 0;
 // "ART <id> <w> <h> <bytes>" is followed by raw pixels; these track that transfer
@@ -279,7 +281,7 @@ bool macPoll() {
   if (artWant && millis() - artLastByte > 300) artWant = 0;  // the Mac gave up mid-transfer: back to JSON lines
   while (Serial.available()) {
     if (artWant) {  // raw artwork bytes
-      uint8_t *dst = (uint8_t *)artPixels;
+      uint8_t *dst = (uint8_t *)artBack;
       while (artGot < artWant && Serial.available()) {
         int k = Serial.read(dst + artGot, min((uint32_t)Serial.available(), artNextAck - artGot));
         if (k <= 0) break;
@@ -291,6 +293,9 @@ bool macPoll() {
       }
       artLastByte = millis();
       if (artGot >= artWant) {
+        uint16_t *t = artPixels;
+        artPixels = artBack;
+        artBack = t;
         artW = artNW;
         artH = artNH;
         artLoadedId = artId;
@@ -321,8 +326,8 @@ bool macPoll() {
         if (sscanf(line + 4, "%lu %lu %lu %lu", &id, &w, &h, &n) == 4 && w <= ART_MAX && h <= ART_MAX &&
             n == w * h * 2) {
           if (!artPixels) artPixels = (uint16_t *)ps_malloc(ART_MAX * ART_MAX * 2);
-          if (artPixels) {
-            artLoadedId = 0;  // being replaced
+          if (!artBack) artBack = (uint16_t *)ps_malloc(ART_MAX * ART_MAX * 2);
+          if (artPixels && artBack) {
             artId = id;
             artNW = w;
             artNH = h;
@@ -343,6 +348,15 @@ bool macPoll() {
     }
   }
   return got;
+}
+
+// Called each loop: if the Mac's current track has artwork the board doesn't have (e.g. after a
+// restart), ask for it. The Mac otherwise only sends artwork when the track changes.
+void macArtCheck() {
+  const NowPlaying &n = MAC.np;
+  if (!n.any || !n.artId || n.artId == artLoadedId || artWant || millis() - artNeedAt < 3000) return;
+  artNeedAt = millis();
+  Serial.printf("ARTNEED %lu\n", (unsigned long)n.artId);
 }
 
 bool macLive() { return MAC.any && millis() - MAC.lastMs < 5000; }
