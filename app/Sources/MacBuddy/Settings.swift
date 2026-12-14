@@ -22,6 +22,9 @@ struct PageKind: Identifiable, Hashable {
         PageKind(id: "calendar", code: 5, title: "Calendar",
                  detail: "Your next meeting with a countdown, and the rest of today and tomorrow",
                  symbol: "calendar"),
+        PageKind(id: "clock", code: 6, title: "Clock",
+                 detail: "Big clock, world clocks for your Weather cities, and a summary of the other pages",
+                 symbol: "clock"),
         PageKind(id: "stocks", code: 3, title: "Stocks", detail: "Prices for the symbols you pick below",
                  symbol: "chart.line.uptrend.xyaxis"),
     ]
@@ -54,6 +57,7 @@ final class AppSettings: ObservableObject {
     @Published var pagesOff: Set<String> { didSet { d.set(Array(pagesOff), forKey: "pagesOff") } }
     @Published var brightness: Int { didSet { d.set(brightness, forKey: "brightness") } }
     @Published var idleDim: Int { didSet { d.set(idleDim, forKey: "idleDim") } }  // seconds, 0 = never
+    @Published var homeAfter: Int { didSet { d.set(homeAfter, forKey: "homeAfter") } }  // back to Clock; 0 = never
     @Published var anonymize: Bool { didSet { d.set(anonymize, forKey: "anonymize") } }
     @Published var menuIcon: String { didSet { d.set(menuIcon, forKey: "menuIcon") } }
     @Published var cities: [City] { didSet { d.set(try? JSONEncoder().encode(cities), forKey: "cities") } }
@@ -78,6 +82,7 @@ final class AppSettings: ObservableObject {
         pagesOff = Set(d.stringArray(forKey: "pagesOff") ?? [])
         brightness = d.object(forKey: "brightness") as? Int ?? 80
         idleDim = d.integer(forKey: "idleDim")
+        homeAfter = d.integer(forKey: "homeAfter")
         anonymize = d.bool(forKey: "anonymize")
         menuIcon = d.string(forKey: "menuIcon") ?? "display"
         cities = BoardConfig.savedCities(d)
@@ -109,6 +114,7 @@ struct BoardConfig {
     var pages: [Int]
     var brightness: Int
     var idleDim: Int
+    var homeAfter: Int
     var anonymize: Bool
     var cities: [City]
     var fahrenheit: Bool
@@ -132,9 +138,12 @@ struct BoardConfig {
         if cities.isEmpty { pages.removeAll { $0 == 2 } }  // nothing to show yet
         if tickers.isEmpty { pages.removeAll { $0 == 3 } }
         return BoardConfig(pages: pages, brightness: d.object(forKey: "brightness") as? Int ?? 80,
-                           idleDim: d.integer(forKey: "idleDim"), anonymize: d.bool(forKey: "anonymize"),
+                           idleDim: d.integer(forKey: "idleDim"), homeAfter: d.integer(forKey: "homeAfter"),
+                           anonymize: d.bool(forKey: "anonymize"),
                            cities: cities, fahrenheit: d.bool(forKey: "fahrenheit"), tickers: tickers)
     }
 
-    var json: [String: Any] { ["pg": pages, "br": brightness, "idle": idleDim] }
+    var json: [String: Any] {
+        ["pg": pages, "br": brightness, "idle": idleDim, "home": pages.contains(6) ? homeAfter : 0]
+    }
 }

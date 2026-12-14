@@ -2,11 +2,12 @@
 #include <ArduinoJson.h>
 #include <sys/time.h>
 
-MacStats MAC = {{{0, 1}, 2, 80, 0, false}};
+MacStats MAC = {{{0, 1}, 2, 80, 0, 0, false}};
 volatile int shotRequest = -1, rowsY = -1, rowsN = 0;
 volatile bool shotDone = false;
+volatile int goRequest = -1;
 
-#define MAX_PAGE_CODE 5
+#define MAX_PAGE_CODE 6
 
 static char line[4096];
 
@@ -50,6 +51,7 @@ static void handleLine() {
     }
     b.bright = constrain(cfg["br"] | 80, 5, 100);
     b.idleDimMs = (uint32_t)(cfg["idle"] | 0) * 1000UL;
+    b.homeMs = (uint32_t)(cfg["home"] | 0) * 1000UL;
   }
 
   MAC.cpu = doc["cpu"] | 0.0f;
@@ -176,6 +178,7 @@ static void handleLine() {
       x.day = c["d"] | 1;
       x.humidity = c["hm"] | 0;
       x.aqi = c["aq"] | -1;
+      x.tz = c["tz"] | 0L;
       x.pm25 = c["pm"] | 0.0f;
       x.firstHour = c["h0"] | 0;
       x.weekday = c["wd"] | 0;
@@ -233,6 +236,8 @@ static void handleLine() {
     }
     k.any = k.n > 0;
   }
+
+  if (doc["go"].is<int>()) goRequest = doc["go"].as<int>();
 
   JsonObjectConst cal = doc["cal"];
   if (!cal.isNull()) {

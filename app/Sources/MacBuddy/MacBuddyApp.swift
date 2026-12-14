@@ -38,7 +38,7 @@ struct MacBuddyApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuContent(engine: engine)
+            MenuContent(engine: engine, settings: settings)
         } label: {
             MenuBarLabel(engine: engine, settings: settings)
         }
@@ -73,12 +73,22 @@ struct MenuBarLabel: View {
 
 struct MenuContent: View {
     @ObservedObject var engine: Engine
+    @ObservedObject var settings: AppSettings
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Text(statusText)
         if let m = engine.lastMessage { Text(m) }
         Divider()
+        Menu("Show on Board") {
+            let codes = BoardConfig.current.pages
+            ForEach(codes, id: \.self) { code in
+                if let p = PageKind.all.first(where: { $0.code == code }) {
+                    Button(p.title) { engine.show(page: code) }
+                }
+            }
+        }
+        .disabled(!isConnected)
         Button("Settings…") {
             openWindow(id: "settings")
             NSApp.activate(ignoringOtherApps: true)

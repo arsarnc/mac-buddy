@@ -69,19 +69,20 @@ const uint16_t LEVEL_FILL[] = {rgb(24, 70, 50), rgb(90, 70, 20), rgb(90, 24, 24)
 static const char *LEVEL_NAME[] = {"NORMAL", "WARNING", "CRITICAL"};
 
 // ---- Pages ----
-enum Page { PG_OVERVIEW, PG_CPU, PG_GPU, PG_MEM, PG_NET, PG_CLAUDE, PG_INFO, PG_WEATHER, PG_STOCKS, PG_STOCK, PG_NOW, PG_CAL };
+enum Page { PG_OVERVIEW, PG_CPU, PG_GPU, PG_MEM, PG_NET, PG_CLAUDE, PG_INFO, PG_WEATHER, PG_STOCKS, PG_STOCK, PG_NOW, PG_CAL, PG_CLOCK };
 Page page = PG_OVERVIEW;
-bool shotActive = false;  // a screenshot is being pulled: no data arrives meanwhile, so do not show "No signal"
+bool shotActive = false;
+bool launcher = false;  // the page grid (tap the page dots, or long-press a main page)  // a screenshot is being pulled: no data arrives meanwhile, so do not show "No signal"
 bool live() { return macLive() || shotActive; }
 
 // Main (swipe) pages, in the order set in the Mac app. Codes: 0 Mac stats, 1 Claude Code, 2 Weather, 3 Stocks,
-// 4 Now Playing, 5 Calendar.
+// 4 Now Playing, 5 Calendar, 6 Clock.
 Page lastMain = PG_OVERVIEW;  // where detail pages go back to
 Page mainPage(uint8_t code) {
-  return code == 1 ? PG_CLAUDE : code == 2 ? PG_WEATHER : code == 3 ? PG_STOCKS : code == 4 ? PG_NOW : code == 5 ? PG_CAL : PG_OVERVIEW;
+  return code == 1 ? PG_CLAUDE : code == 2 ? PG_WEATHER : code == 3 ? PG_STOCKS : code == 4 ? PG_NOW : code == 5 ? PG_CAL : code == 6 ? PG_CLOCK : PG_OVERVIEW;
 }
 bool isMain(Page p) {
-  return p == PG_OVERVIEW || p == PG_CLAUDE || p == PG_WEATHER || p == PG_STOCKS || p == PG_NOW || p == PG_CAL;
+  return p == PG_OVERVIEW || p == PG_CLAUDE || p == PG_WEATHER || p == PG_STOCKS || p == PG_NOW || p == PG_CAL || p == PG_CLOCK;
 }
 int mainCount() { return MAC.cfg.nPages ? MAC.cfg.nPages : 1; }
 Page mainAt(int i) { return MAC.cfg.nPages ? mainPage(MAC.cfg.pages[i]) : PG_OVERVIEW; }
@@ -112,11 +113,20 @@ int16_t textWidth(const uint8_t *font, const char *s) {
   return w;
 }
 
+// Left edge of the ink relative to the cursor (some glyphs start a few pixels right of it)
+int16_t textLeft(const uint8_t *font, const char *s) {
+  gfx->setFont(font);
+  int16_t x1, y1;
+  uint16_t w, h;
+  gfx->getTextBounds(s, 0, 0, &x1, &y1, &w, &h);
+  return x1;
+}
+
 // y is the text baseline
 void text(const uint8_t *font, uint16_t color, int x, int y, const char *s, Align a = LEFT) {
   if (a != LEFT) {
     int w = textWidth(font, s);
-    x -= (a == CENTER) ? w / 2 : w;
+    x -= ((a == CENTER) ? w / 2 : w) + textLeft(font, s);
   }
   gfx->setFont(font);
   gfx->setTextColor(color);
@@ -125,6 +135,9 @@ void text(const uint8_t *font, uint16_t color, int x, int y, const char *s, Alig
 }
 
 static const char *WD3[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+static const char *WDAY[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+static const char *MONTH[] = {"January", "February", "March", "April", "May", "June",
+                              "July", "August", "September", "October", "November", "December"};
 static const char *MON3[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
 
 // ---- Drawing helpers ----
@@ -266,14 +279,14 @@ void drawWaiting() {
 }
 
 // Header of the two swipe pages: host + status on the left, time + date on the right, page dots in the middle
-void drawHeader() {
+void drawHeader(bool clock = true) {
   bool isLive = live();
   char buf[32];
   text(u8g2_font_helvB12_tf, TXT, 14, 26, MAC.host);
   chevron(20 + textWidth(u8g2_font_helvB12_tf, MAC.host), 20, MUTED);  // tap for About This Mac
   gfx->fillCircle(18, 42, 4, isLive ? CPUC : C_BAD);
   text(u8g2_font_helvR08_tf, MUTED, 28, 46, isLive ? "USB live" : "No signal - is Mac Buddy running?");
-  if (MAC.timeSet) {
+  if (MAC.timeSet && clock) {
     time_t t = time(nullptr) + MAC.tzOffset;
     struct tm tm;
     gmtime_r(&t, &tm);
@@ -1303,6 +1316,229 @@ void drawCalendarPage() {
     text(u8g2_font_helvR10_tf, MUTED, W / 2, 230, "Your calendar is clear.", CENTER);
 }
 
+// ---- Page: Clock (big time, world clocks, a summary of the other pages) ----
+int nextEventIndex(long now) {
+  for (int i = 0; i < MAC.cal.n; i++)
+    if (!MAC.cal.ev[i].allDay && MAC.cal.ev[i].end > now) return i;
+  return -1;
+}
+
+void noteIcon(int x, int y, uint16_t c) {  // small music note, (x, y) = note head centre
+  gfx->fillCircle(x, y, 5, c);
+  gfx->fillRect(x + 3, y - 18, 3, 18, c);
+  gfx->fillTriangle(x + 3, y - 18, x + 13, y - 13, x + 3, y - 9, c);
+}
+
+void drawClockPage() {
+  drawHeader(false);
+  if (!MAC.timeSet) {
+    text(u8g2_font_helvR10_tf, MUTED, W / 2, 230, "Waiting for the time from the Mac...", CENTER);
+    return;
+  }
+  long now = time(nullptr);
+  time_t lt = now + MAC.tzOffset;
+  struct tm tm;
+  gmtime_r(&lt, &tm);
+  char buf[72], a[24];
+
+  // Time: each digit in a fixed-width cell (logisoso's digits differ in width), centred as a whole
+  {
+    const uint8_t *f = u8g2_font_logisoso78_tn;
+    int dw = 0;
+    for (char d = '0'; d <= '9'; d++) {
+      char one[2] = {d, 0};
+      dw = max(dw, (int)textWidth(f, one));
+    }
+    int gap = 6, cw = textWidth(f, ":"), total = 4 * dw + 2 * gap + 2 * gap + cw;
+    int x = (W - total) / 2;
+    char digits[5] = {(char)('0' + tm.tm_hour / 10), (char)('0' + tm.tm_hour % 10), ':',
+                      (char)('0' + tm.tm_min / 10), (char)('0' + tm.tm_min % 10)};
+    for (int i = 0; i < 5; i++) {
+      char one[2] = {digits[i], 0};
+      if (i == 2) {
+        x += gap;
+        text(f, TXT, x + cw / 2, 148, one, CENTER);
+        x += cw + gap;
+      } else {
+        text(f, TXT, x + dw / 2, 148, one, CENTER);
+        x += dw + (i == 0 || i == 3 ? gap : 0);
+      }
+    }
+  }
+  gfx->fillRoundRect(60, 164, 200, 4, 2, GRID);
+  gfx->fillRoundRect(60, 164, max(4, 200 * (tm.tm_sec + 1) / 60), 4, 2, ACCENT);
+  snprintf(buf, sizeof(buf), "%s, %d %s", WDAY[tm.tm_wday], tm.tm_mday, MONTH[tm.tm_mon]);
+  text(u8g2_font_helvB12_tf, MUTED, W / 2, 194, buf, CENTER);
+
+  // World clocks: the Weather cities
+  const WxStats &w = MAC.wx;
+  int y = 212;
+  if (w.any) {
+    int k = w.n, cw = (296 - 6 * (k - 1)) / k;
+    for (int i = 0; i < k; i++) {
+      const WxCity &c = w.city[i];
+      int x = 12 + i * (cw + 6);
+      gfx->fillRoundRect(x, y, cw, 62, 10, CARD);
+      char name[24];
+      strlcpy(name, c.name, sizeof(name));
+      fitText(name, u8g2_font_helvR08_tf, cw - 12);
+      text(u8g2_font_helvR08_tf, MUTED, x + cw / 2, y + 16, name, CENTER);
+      time_t ct = now + c.tz;
+      struct tm ctm;
+      gmtime_r(&ct, &ctm);
+      snprintf(a, sizeof(a), "%02d:%02d", ctm.tm_hour, ctm.tm_min);
+      text(u8g2_font_helvB14_tf, TXT, x + cw / 2, y + 38, a, CENTER);
+      long d = c.tz - MAC.tzOffset;
+      if (d == 0) strcpy(a, "Same time");
+      else if (d % 3600 == 0) snprintf(a, sizeof(a), "%+ldh", d / 3600);
+      else snprintf(a, sizeof(a), "%+ldh%02ld", d / 3600, labs(d) % 3600 / 60);
+      if (ctm.tm_mday != tm.tm_mday) {  // "+9h Tue"
+        strlcat(a, " ", sizeof(a));
+        strlcat(a, WD3[ctm.tm_wday], sizeof(a));
+      }
+      text(u8g2_font_helvR08_tf, MUTED, x + cw / 2, y + 54, a, CENTER);
+    }
+    y += 70;
+  }
+
+  // Summary: weather, next meeting, now playing
+  int rows = 0, top = y;
+  bool hasWx = w.any, hasNp = MAC.np.any;
+  int ne = MAC.cal.access ? nextEventIndex(now) : -1;
+  rows = hasWx + (ne >= 0) + hasNp;
+  if (!rows) {
+    text(u8g2_font_helvR10_tf, MUTED, W / 2, y + 40, "Turn on Weather, Calendar or Now Playing", CENTER);
+    text(u8g2_font_helvR10_tf, MUTED, W / 2, y + 60, "in Mac Buddy Settings to see them here.", CENTER);
+    return;
+  }
+  int rh = min(62, (474 - top) / rows);
+  gfx->fillRoundRect(12, top, 296, rh * rows, 12, CARD);
+  if (hasWx) {
+    const WxCity &c = w.city[0];
+    wxIcon(42, y + rh / 2, 16, c.code, c.day, CARD);
+    text(u8g2_font_helvR08_tf, MUTED, 70, y + rh / 2 - 8, c.name);
+    fmtDeg(a, sizeof(a), c.temp);
+    snprintf(buf, sizeof(buf), "%s  %s", a, wxText(c.code));
+    text(u8g2_font_helvB12_tf, TXT, 70, y + rh / 2 + 12, buf);
+    if (c.aqi >= 0) {
+      const AqiBand &b = aqiBand(c.aqi);
+      gfx->fillRoundRect(248, y + rh / 2 - 13, 48, 26, 8, b.bg);
+      snprintf(a, sizeof(a), "%d", c.aqi);
+      text(u8g2_font_helvB10_tf, b.fg, 272, y + rh / 2 + 5, a, CENTER);
+    }
+    y += rh;
+  }
+  if (ne >= 0) {
+    if (y > top) gfx->drawFastHLine(24, y, 272, GRID);
+    const CalEvent &e = MAC.cal.ev[ne];
+    gfx->fillRoundRect(36, y + rh / 2 - 14, 8, 28, 4, e.color);
+    if (e.start <= now) {
+      fmtDuration(a, sizeof(a), e.end - now);
+      snprintf(buf, sizeof(buf), "Now - %s left", a);
+    } else {
+      fmtClock(a, sizeof(a), e.start);
+      char in[16];
+      fmtDuration(in, sizeof(in), e.start - now);
+      snprintf(buf, sizeof(buf), "%s%s - in %s", dayStart(e.start) == dayStart(now) ? "" : "Tomorrow ", a, in);
+    }
+    text(u8g2_font_helvR08_tf, e.start <= now ? CPUC : MUTED, 70, y + rh / 2 - 8, buf);
+    const uint8_t *f = fontFor(e.title, u8g2_font_helvB12_tf);
+    strlcpy(buf, e.title, sizeof(buf));
+    fitText(buf, f, 226);
+    text(f, TXT, 70, y + rh / 2 + 12, buf);
+    y += rh;
+  }
+  if (hasNp) {
+    if (y > top) gfx->drawFastHLine(24, y, 272, GRID);
+    const NowPlaying &n = MAC.np;
+    noteIcon(38, y + rh / 2 + 8, n.playing ? ACCENT : MUTED);
+    const uint8_t *f = fontFor(n.artist, u8g2_font_helvR08_tf);
+    strlcpy(buf, n.artist, sizeof(buf));
+    fitText(buf, f, 226);
+    text(f, MUTED, 70, y + rh / 2 - 8, buf);
+    f = fontFor(n.title, u8g2_font_helvB12_tf);
+    strlcpy(buf, n.title, sizeof(buf));
+    fitText(buf, f, 226);
+    text(f, TXT, 70, y + rh / 2 + 12, buf);
+  }
+}
+
+// ---- Page grid: jump straight to any main page ----
+#define TILE_W 140
+#define TILE_H 92
+#define TILE_Y 60
+const char *pageName(Page p) {
+  switch (p) {
+    case PG_OVERVIEW: return "Mac stats";
+    case PG_CLAUDE: return "Claude Code";
+    case PG_WEATHER: return "Weather";
+    case PG_STOCKS: return "Stocks";
+    case PG_NOW: return "Now Playing";
+    case PG_CAL: return "Calendar";
+    case PG_CLOCK: return "Clock";
+    default: return "";
+  }
+}
+
+void pageIcon(Page p, int cx, int cy, uint16_t bg) {
+  switch (p) {
+    case PG_OVERVIEW:
+      for (int i = 0; i < 4; i++) {
+        int h = (int[]){14, 26, 18, 32}[i];
+        gfx->fillRoundRect(cx - 18 + i * 10, cy + 14 - h, 7, h, 2, (uint16_t[]){CPUC, GPUC, RAMC, ACCENT}[i]);
+      }
+      break;
+    case PG_CLAUDE:
+      for (int i = 0; i < 6; i++) {
+        float an = i * PI / 6;
+        int dx = cosf(an) * 15, dy = sinf(an) * 15;
+        for (int d = -1; d <= 1; d++) gfx->drawLine(cx - dx + d, cy - dy, cx + dx + d, cy + dy, CLAUDEC);
+      }
+      break;
+    case PG_WEATHER: wxIcon(cx, cy, 20, 2, true, bg); break;
+    case PG_STOCKS: {
+      int xs[] = {-18, -8, 0, 8, 18}, ys[] = {10, 0, 6, -6, -12};
+      for (int i = 0; i < 4; i++)
+        for (int d = 0; d < 3; d++)
+          gfx->drawLine(cx + xs[i], cy + ys[i] + d, cx + xs[i + 1], cy + ys[i + 1] + d, UPC);
+      break;
+    }
+    case PG_NOW: noteIcon(cx - 4, cy + 8, ACCENT); break;
+    case PG_CAL:
+      gfx->fillRoundRect(cx - 16, cy - 13, 32, 28, 5, TXT);
+      gfx->fillRoundRect(cx - 16, cy - 13, 32, 9, 4, DOWNC);
+      gfx->fillRect(cx - 16, cy - 7, 32, 3, DOWNC);
+      for (int i = 0; i < 3; i++) gfx->fillRect(cx - 11 + i * 9, cy + 1, 5, 4, BG);
+      for (int i = 0; i < 2; i++) gfx->fillRect(cx - 11 + i * 9, cy + 8, 5, 4, BG);
+      break;
+    case PG_CLOCK:
+      gfx->fillCircle(cx, cy, 16, TXT);
+      gfx->fillCircle(cx, cy, 13, bg);
+      for (int d = -1; d <= 1; d++) {
+        gfx->drawLine(cx + d, cy, cx + d, cy - 10, TXT);
+        gfx->drawLine(cx, cy + d, cx + 8, cy + d, TXT);
+      }
+      break;
+    default: break;
+  }
+}
+
+void drawLauncher() {
+  text(u8g2_font_helvB14_tf, TXT, 14, 34, "Pages");
+  for (int d = 0; d < 3; d++) {  // close (x)
+    gfx->drawLine(286 + d, 18, 302 + d, 34, MUTED);
+    gfx->drawLine(302 + d, 18, 286 + d, 34, MUTED);
+  }
+  for (int i = 0; i < mainCount(); i++) {
+    Page p = mainAt(i);
+    int x = 12 + (i % 2) * (TILE_W + 16), y = TILE_Y + (i / 2) * (TILE_H + 8);
+    bool cur = p == lastMain;
+    gfx->fillRoundRect(x, y, TILE_W, TILE_H, 14, cur ? GRID : CARD);
+    pageIcon(p, x + TILE_W / 2, y + 36, cur ? GRID : CARD);
+    text(u8g2_font_helvB10_tf, TXT, x + TILE_W / 2, y + 78, pageName(p), CENTER);
+  }
+}
+
 // ---- Page: About This Mac (tap the Mac name at the top) ----
 void laptopIcon(int x, int y, uint16_t c) {
   gfx->fillRoundRect(x + 8, y, 56, 38, 4, c);
@@ -1377,6 +1613,7 @@ void drawInfoPage() {
 void render() {
   gfx->fillScreen(BG);
   if (!MAC.any) drawWaiting();
+  else if (launcher) drawLauncher();
   else switch (page) {
       case PG_OVERVIEW: drawOverview(); break;
       case PG_CPU: drawCpuDetail(); break;
@@ -1390,6 +1627,7 @@ void render() {
       case PG_STOCK: drawStockDetail(); break;
       case PG_NOW: drawNowPlaying(); break;
       case PG_CAL: drawCalendarPage(); break;
+      case PG_CLOCK: drawClockPage(); break;
     }
   gfx->flush();
 }
@@ -1434,7 +1672,15 @@ bool readTouch(int &x, int &y) {
 
 void handleTap(int x, int y) {
   if (!MAC.any) return;
-  if (isMain(page) && y < 36 && x < 220) {  // Mac name: About This Mac
+  if (launcher) {  // tap a tile to go there; anywhere else closes the grid
+    launcher = false;
+    for (int i = 0; i < mainCount(); i++) {
+      int tx = 12 + (i % 2) * (TILE_W + 16), ty = TILE_Y + (i / 2) * (TILE_H + 8);
+      if (x >= tx && x < tx + TILE_W && y >= ty && y < ty + TILE_H) page = mainAt(i);
+    }
+  } else if (isMain(page) && mainCount() > 1 && y >= 32 && y < 58 && x >= 100 && x < 220) {  // page dots
+    launcher = true;
+  } else if (isMain(page) && y < 36 && x < 220) {  // Mac name: About This Mac
     page = PG_INFO;
   } else if (page == PG_WEATHER) {
     int i = 0;
@@ -1478,24 +1724,40 @@ void handleTap(int x, int y) {
 }
 
 void pollTouch() {
-  static bool down = false, wakeOnly = false;
+  static bool down = false, wakeOnly = false, longFired = false;
   static int sx, sy, lx, ly;
+  static uint32_t downAt = 0;
   int x, y;
   if (readTouch(x, y)) {
     if (!down) {
       down = true;
       wakeOnly = dimmed;  // first touch on a dimmed screen only wakes it
+      longFired = false;
+      downAt = millis();
       sx = lx = x;
       sy = ly = y;
     }
     lx = x;
     ly = y;
     wokenAt = millis();
+    // Long press on a main page: open the page grid
+    if (!longFired && !wakeOnly && !launcher && MAC.any && isMain(page) && millis() - downAt > 600 &&
+        abs(lx - sx) < 20 && abs(ly - sy) < 20) {
+      longFired = true;
+      launcher = true;
+      render();
+    }
   } else if (down) {
     down = false;
     int dx = lx - sx, dy = ly - sy;
-    if (wakeOnly) return;
-    if (abs(dx) > 60 && abs(dx) > abs(dy) && isMain(page) && MAC.any) {
+    if (wakeOnly || longFired) return;
+    if (MAC.any && dy > 60 && abs(dy) > abs(dx) && sy < 60 && isMain(page) && !launcher) {
+      launcher = true;  // swipe down from the top edge: page grid
+      render();
+    } else if (launcher && dy < -60 && abs(dy) > abs(dx)) {
+      launcher = false;  // swipe up closes it
+      render();
+    } else if (abs(dx) > 60 && abs(dx) > abs(dy) && isMain(page) && MAC.any && !launcher) {
       int n = mainCount(), i = max(0, mainIndex(page));
       Page next = mainAt((i + (dx < 0 ? 1 : n - 1)) % n);  // swipe left = next page
       if (next != page) {
@@ -1519,7 +1781,7 @@ void shotService() {
   if (shotRequest >= 0) {
     if (!shotActive) shotSaved = page;
     shotActive = true;
-    page = (Page)constrain((int)shotRequest, 0, (int)PG_CAL);
+    page = (Page)constrain((int)shotRequest, 0, (int)PG_CLOCK);
     shotRequest = -1;
     render();
     Serial.printf("SHOT %d %d\n", W, H);
@@ -1585,6 +1847,23 @@ void loop() {
     if (isMain(page) && (first || mainIndex(page) < 0)) page = mainAt(0);
     first = false;
     if (mainIndex(lastMain) < 0) lastMain = mainAt(0);
+  }
+  if (goRequest >= 0) {  // "Show on Board" in the Mac app's menu
+    Page p = mainPage(goRequest);
+    goRequest = -1;
+    if (mainIndex(p) >= 0) {
+      page = p;
+      launcher = false;
+      wokenAt = millis();  // wakes the screen too
+      render();
+    }
+  }
+  // Back to the Clock page after a while without a touch (Settings > General)
+  uint32_t home = MAC.cfg.homeMs;
+  if (home && page != PG_CLOCK && mainIndex(PG_CLOCK) >= 0 && millis() - wokenAt > home && millis() > home) {
+    page = PG_CLOCK;
+    launcher = false;
+    render();
   }
   if (isMain(page)) lastMain = page;
 

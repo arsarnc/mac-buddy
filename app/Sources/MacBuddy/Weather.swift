@@ -114,6 +114,7 @@ final class WeatherService {
         }
         var out: [String: Any] = [
             "n": city.name,
+            "tz": o["utc_offset_seconds"] as? Int ?? 0,  // for the Clock page's world clocks
             "t": round1(cur["temperature_2m"] as? Double ?? 0),
             "f": round1(cur["apparent_temperature"] as? Double ?? 0),
             "c": cur["weather_code"] as? Int ?? 0,

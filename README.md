@@ -19,7 +19,8 @@ on the Mac sends the data over the USB-C cable. The board needs no Wi-Fi.
 ## Screens
 
 Swipe left/right between the main pages. You choose which ones are on, and their order, in the app's
-Settings.
+Settings. To jump straight to a page, swipe down from the top edge, tap the page dots, or long-press
+any main page for a grid of all pages (swipe up or tap outside to close), or pick one under **Show on Board** in the menu bar menu.
 
 | Page | What it shows |
 |---|---|
@@ -32,6 +33,7 @@ Settings.
 | **Weather** (main) | Now, feels-like, high / low, humidity, wind, rain, sunrise / sunset, air quality (US AQI, PM2.5), next 24 hours, 5 days. Up to 4 cities: tap one at the bottom to switch |
 | **Stocks** (main) | Up to 6 symbols (stocks, ETFs, indexes, crypto, currencies) with price, change and today's chart. Tap one for a big chart, day / 52-week range and volume |
 | **Now Playing** (main) | Song, artist, album and artwork from Apple Music or Spotify, with a progress bar and previous / play-pause / next buttons that control the player on the Mac |
+| **Clock** (main) | Big time and date, world clocks for your Weather cities, and a summary: current weather, next meeting and the song playing. Settings > General can bring the board back here after 1, 5 or 15 minutes without a touch |
 | **Calendar** (main) | Your next meeting with a countdown (or time left, if it's on now), then the rest of today and tomorrow, with each calendar's colour. Thai titles use a Thai font |
 | **About** (tap the Mac name) | Model (e.g. MacBook Air 15-inch, M4, 2025), macOS, chip, CPU / GPU cores, memory, storage, display, uptime, battery health |
 
@@ -140,7 +142,7 @@ In **Settings**:
 - **Weather** / **Stocks**: add cities and symbols.
 
 On the board, **tap** the CPU, GPU, Memory or Network card for its detail page and **swipe** left or
-right for the other pages.
+right for the other pages. Swipe down from the top (or tap the page dots, or long-press) for the page grid.
 
 ### Every day after that
 
@@ -224,7 +226,8 @@ The app finds the board by saying `HELLO`; Mac Buddy firmware answers `MACBUDDY 
 that don't answer get nothing else.
 
 Then the Mac sends one JSON line per second over USB serial (115200): stats, the clock and the
-settings (`cfg`: pages, brightness, dimming). Every 10 seconds it adds Claude Code usage (`cl`),
+settings (`cfg`: pages, brightness, dimming, back-to-Clock timer), plus `go` (a page code) when you
+pick a page under **Show on Board**. Every 10 seconds it adds Claude Code usage (`cl`),
 weather (`wx`), stocks (`st`) and calendar events (`cal`). Now Playing (`np`) comes every second; its artwork follows
 as `ART <id> <w> <h> <bytes>` plus raw pixels in 4 KB chunks, each acknowledged with
 `ARTACK <bytes>` so the board's receive buffer never overflows. It's sent when the track changes,

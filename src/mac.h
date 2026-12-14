@@ -2,7 +2,7 @@
 #pragma once
 #include <Arduino.h>
 
-#define FW_VERSION "2.15.2"  // the Mac app reads this with "HELLO" (see macPoll)
+#define FW_VERSION "2.16.1"  // the Mac app reads this with "HELLO" (see macPoll)
 
 #define MAC_HIST  150  // seconds of history kept (detail pages show all of it)
 #define OVERVIEW  60   // seconds shown on the overview graphs
@@ -50,6 +50,7 @@ struct WxCity {
   uint8_t humidity, rain;  // %, today's max chance of rain
   bool day;
   int16_t aqi;  // US AQI (-1 = unknown)
+  long tz;      // the city's UTC offset in seconds (Clock page)
   float pm25;   // µg/m³
   uint8_t firstHour, weekday;  // hour of hourly[0]; weekday of days[0] (0 = Sunday)
   float hourTemp[WX_HOURS];
@@ -120,10 +121,11 @@ struct CalStats {
 // Settings from the Mac app (sent with every sample; defaults if the sender doesn't send them)
 #define MAX_MAIN 8
 struct BoardCfg {
-  uint8_t pages[MAX_MAIN];  // main (swipe) pages in order: 0 Mac stats, 1 Claude Code, 2 Weather, 3 Stocks, 4 Now Playing, 5 Calendar
+  uint8_t pages[MAX_MAIN];  // main (swipe) pages in order: 0 Mac stats, 1 Claude Code, 2 Weather, 3 Stocks, 4 Now Playing, 5 Calendar, 6 Clock
   uint8_t nPages;
   uint8_t bright;           // backlight %
   uint32_t idleDimMs;       // dim after this long without a touch (0 = only when the Mac stops sending)
+  uint32_t homeMs;          // go back to the Clock page after this long without a touch (0 = never)
   bool changed;             // pages changed since main.cpp last looked
 };
 
@@ -187,4 +189,6 @@ bool macLive();
 //   "ROWS <y> <n>" send n rows starting at y       -> rowsY / rowsN
 //   "DONE"         back to normal                  -> shotDone
 extern volatile int shotRequest, rowsY, rowsN;
+// "go": the Mac's menu asked to show this main page (code); -1 = none
+extern volatile int goRequest;
 extern volatile bool shotDone;

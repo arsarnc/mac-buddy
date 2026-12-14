@@ -28,6 +28,7 @@ final class Engine: ObservableObject {
     private let lock = NSLock()
     private var shotWanted = false
     private var job: FirmwareJob?
+    private var goPage: Int?  // "Show on Board" from the menu
     private var signalSource: DispatchSourceSignal?
 
     func start() {
@@ -54,6 +55,21 @@ final class Engine: ObservableObject {
         lock.lock()
         job = j
         lock.unlock()
+    }
+
+    /// Switches the board to a main page (its code).
+    func show(page code: Int) {
+        lock.lock()
+        goPage = code
+        lock.unlock()
+    }
+
+    private func takeGo() -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        let g = goPage
+        goPage = nil
+        return g
     }
 
     private func takeJob() -> FirmwareJob? {
@@ -250,6 +266,7 @@ final class Engine: ObservableObject {
                 "t": clipUTF8(np.title, 63), "ar": clipUTF8(np.artist, 47), "al": clipUTF8(np.album, 47),
                 "d": Int(np.duration.rounded()), "p": round1(np.position), "ai": Int(art?.id ?? 0),
             ]
+            if let g = takeGo() { msg["go"] = g }
             if tick % 10 == 9, cfg.pages.contains(5), let cal = calendar.current(anonymize: cfg.anonymize) {
                 msg["cal"] = cal
             }

@@ -28,6 +28,13 @@ struct SettingsView: View {
                     Picker("Dim the screen", selection: $settings.idleDim) {
                         ForEach(dimChoices, id: \.1) { Text($0.0).tag($0.1) }
                     }
+                    Picker("Go back to the Clock page", selection: $settings.homeAfter) {
+                        Text("Never").tag(0)
+                        Text("After 1 minute without a touch").tag(60)
+                        Text("After 5 minutes without a touch").tag(300)
+                        Text("After 15 minutes without a touch").tag(900)
+                    }
+                    .disabled(settings.pagesOff.contains("clock"))
                 }
 
                 Section {
