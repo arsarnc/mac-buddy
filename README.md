@@ -30,7 +30,8 @@ any main page for a grid of all pages (swipe up or tap outside to close), or pic
 | **Memory** (tap card) | Memory pressure (Normal / Warning / Critical), App / Wired / Compressed / Cache / Free, swap, top apps |
 | **Network** (tap card) | Download and upload graphs, connection type, interface, IP, totals since boot, peaks |
 | **Claude Code** (main) | Tokens today, current 5-hour window and when it resets, output tokens per minute, by model and project |
-| **Weather** (main) | Now, feels-like, high / low, humidity, wind, rain, sunrise / sunset, air quality (US AQI, PM2.5), next 24 hours, 5 days. Up to 4 cities: tap one at the bottom to switch |
+| **Weather** (main) | A card per city (up to 8, drag to scroll): now, condition, high / low and air quality |
+| **Weather detail** (tap a city) | Now, feels-like, high / low, humidity, wind, rain, sunrise / sunset, air quality (US AQI, PM2.5), next 24 hours, 5 days. Tap to go back |
 | **Stocks** (main) | Up to 6 symbols (stocks, ETFs, indexes, crypto, currencies) with price, change and today's chart. Tap one for a big chart, day / 52-week range and volume |
 | **Now Playing** (main) | Song, artist, album and artwork from Apple Music or Spotify, with a progress bar and previous / play-pause / next buttons that control the player on the Mac |
 | **Clock** (main) | Big time and date, world clocks for your Weather cities, and a summary: current weather, next meeting and the song playing. Settings > General can bring the board back here after 1, 5 or 15 minutes without a touch |
@@ -59,7 +60,7 @@ Screenshots are read straight from the board's frame buffer, with names hidden (
 |---|---|
 | **General** | Board status and firmware (install / update / erase), brightness, when to dim, menu bar icon (including live CPU %), open at login, hide the Mac name / IP / project names |
 | **Pages** | Turn main pages on or off and set their swipe order |
-| **Weather** | Use your current location (shown first, follows you when you move), search and add up to 4 cities, °C / km/h or °F / mph |
+| **Weather** | Use your current location (shown first, follows you when you move), search and add up to 8 cities, °C / km/h or °F / mph |
 | **Stocks** | Search and add up to 6 symbols by company name or symbol, e.g. `Apple`, `PTT.BK`, `BTC-USD` |
 
 The Weather and Stocks pages only appear on the board once you've added a city or a symbol.

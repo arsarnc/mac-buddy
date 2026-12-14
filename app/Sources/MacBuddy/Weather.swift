@@ -32,7 +32,7 @@ struct City: Codable, Hashable, Identifiable {
 /// Fetches forecasts from Open-Meteo (free, no API key) every 15 minutes and keeps the latest
 /// as the board's "wx" payload. Called from the sender thread; network work runs in the background.
 final class WeatherService {
-    static let maxCities = 4
+    static let maxCities = 8
     private let refreshEvery: TimeInterval = 15 * 60
 
     private let lock = NSLock()

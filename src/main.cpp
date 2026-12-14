@@ -69,7 +69,7 @@ const uint16_t LEVEL_FILL[] = {rgb(24, 70, 50), rgb(90, 70, 20), rgb(90, 24, 24)
 static const char *LEVEL_NAME[] = {"NORMAL", "WARNING", "CRITICAL"};
 
 // ---- Pages ----
-enum Page { PG_OVERVIEW, PG_CPU, PG_GPU, PG_MEM, PG_NET, PG_CLAUDE, PG_INFO, PG_WEATHER, PG_STOCKS, PG_STOCK, PG_NOW, PG_CAL, PG_CLOCK };
+enum Page { PG_OVERVIEW, PG_CPU, PG_GPU, PG_MEM, PG_NET, PG_CLAUDE, PG_INFO, PG_WEATHER, PG_STOCKS, PG_STOCK, PG_NOW, PG_CAL, PG_CLOCK, PG_WX };
 Page page = PG_OVERVIEW;
 bool shotActive = false;
 bool launcher = false;  // the page grid (tap the page dots, or long-press a main page)  // a screenshot is being pulled: no data arrives meanwhile, so do not show "No signal"
@@ -836,15 +836,20 @@ const AqiBand &aqiBand(int aqi) {
 
 void fmtDeg(char *buf, size_t n, float t) { snprintf(buf, n, "%d\xC2\xB0", (int)lroundf(t)); }
 
-uint8_t wxSel = 0;  // which city is shown (tap another city at the bottom to switch)
-#define CHIP_Y 438
-struct { int x, w, idx; } chips[WX_CITIES - 1];
-int nChips = 0;
+uint8_t wxSel = 0;  // the city on the detail page (tap its card in the list)
+// Weather: the main page is a scrolling list of city cards; tap one for its detail page (PG_WX)
+#define WX_TOP 54     // list area below the header
+#define WX_CARD 84
+#define WX_STEP 92    // card + gap
+int wxScroll = 0;     // pixels scrolled down
 
-void drawWeatherPage() {
+void fitText(char *s, const uint8_t *font, int maxW);
+
+int wxMaxScroll() { return max(0, MAC.wx.n * WX_STEP - 8 - (H - 6 - WX_TOP)); }
+
+void drawWeatherDetail() {
   drawHeader();
   const WxStats &w = MAC.wx;
-  nChips = 0;
   if (!w.any) {
     text(u8g2_font_helvB14_tf, SUNC, W / 2, 200, "Weather", CENTER);
     text(u8g2_font_helvR10_tf, MUTED, W / 2, 230, "Waiting for the forecast...", CENTER);
@@ -965,29 +970,65 @@ void drawWeatherPage() {
     }
   }
 
-  // Other cities: tap to show
-  int k = w.n - 1;
-  if (k <= 0) {
-    text(u8g2_font_helvR08_tf, MUTED, W / 2, 460, "Add more cities in Mac Buddy Settings", CENTER);
+  text(u8g2_font_helvR08_tf, MUTED, W / 2, 458, "Tap anywhere to go back to the list", CENTER);
+}
+
+void drawWeatherList() {
+  const WxStats &w = MAC.wx;
+  if (!w.any) {
+    drawHeader();
+    text(u8g2_font_helvB14_tf, SUNC, W / 2, 200, "Weather", CENTER);
+    text(u8g2_font_helvR10_tf, MUTED, W / 2, 230, "Waiting for the forecast...", CENTER);
+    text(u8g2_font_helvR10_tf, MUTED, W / 2, 252, "(the Mac needs an internet connection)", CENTER);
     return;
   }
-  int cw = (296 - 8 * (k - 1)) / k;
-  for (int j = 0, i = 0; i < w.n; i++) {
-    if (i == wxSel) continue;
-    const WxCity &o = w.city[i];
-    int x = 12 + j * (cw + 8);
-    chips[j] = {x, cw, i};
-    j++;
-    nChips = j;
-    gfx->fillRoundRect(x, CHIP_Y, cw, 36, 10, CARD);
+  wxScroll = constrain(wxScroll, 0, wxMaxScroll());
+  char buf[48], a[16], b[16];
+  for (int i = 0; i < w.n; i++) {
+    int y = WX_TOP + i * WX_STEP - wxScroll;
+    if (y + WX_CARD < WX_TOP - 10 || y > H) continue;
+    const WxCity &c = w.city[i];
+    gfx->fillRoundRect(12, y, 296, WX_CARD, 12, CARD);
+    int nx = 24;
+    if (c.here) {
+      hereIcon(24, y + 13, 11, ACCENT);
+      nx = 41;
+    }
     char name[24];
-    strlcpy(name, o.name, sizeof(name));
-    while (strlen(name) > 3 && textWidth(u8g2_font_helvR08_tf, name) > cw - 52) name[strlen(name) - 1] = 0;
-    wxIcon(x + 16, CHIP_Y + 18, 10, o.code, o.day, CARD);
-    text(u8g2_font_helvR08_tf, MUTED, x + 32, CHIP_Y + 23, name);
-    fmtDeg(a, sizeof(a), o.temp);
-    text(u8g2_font_helvB10_tf, TXT, x + cw - 8, CHIP_Y + 24, a, RIGHT);
+    strlcpy(name, c.name, sizeof(name));
+    fitText(name, u8g2_font_helvB12_tf, 170 - nx);
+    text(u8g2_font_helvB12_tf, TXT, nx, y + 25, name);
+    text(u8g2_font_helvR10_tf, MUTED, 24, y + 47, wxText(c.code));
+    fmtDeg(a, sizeof(a), c.hi);
+    fmtDeg(b, sizeof(b), c.lo);
+    snprintf(buf, sizeof(buf), "H %s  L %s", a, b);
+    text(u8g2_font_helvR08_tf, MUTED, 24, y + 70, buf);
+    wxIcon(196, y + 40, 22, c.code, c.day, CARD);
+    fmtDeg(a, sizeof(a), c.temp);
+    text(u8g2_font_helvB24_tf, TXT, 298, y + 42, a, RIGHT);
+    if (c.aqi >= 0) {
+      const AqiBand &q = aqiBand(c.aqi);
+      snprintf(buf, sizeof(buf), "AQI %d", c.aqi);
+      int bw = textWidth(u8g2_font_helvB08_tf, buf) + 14;
+      gfx->fillRoundRect(296 - bw, y + 56, bw, 18, 8, q.bg);
+      text(u8g2_font_helvB08_tf, q.fg, 296 - bw / 2, y + 69, buf, CENTER);
+    }
   }
+  int end = WX_TOP + w.n * WX_STEP - wxScroll;
+  if (end < H - 30 && MAC.timeSet && w.updated) {
+    fmtClock(a, sizeof(a), w.updated);
+    snprintf(buf, sizeof(buf), "Updated %s - tap a city for details", a);
+    text(u8g2_font_helvR08_tf, MUTED, W / 2, end + 14, buf, CENTER);
+  }
+  // Scroll bar when the list is longer than the screen
+  int maxS = wxMaxScroll();
+  if (maxS > 0) {
+    int track = H - 6 - WX_TOP, bar = max(30, track * track / (track + maxS));
+    gfx->fillRoundRect(313, WX_TOP + (track - bar) * wxScroll / maxS, 4, bar, 2, GRID);
+  }
+  // The header covers cards scrolled up under it
+  gfx->fillRect(0, 0, W, WX_TOP - 4, BG);
+  drawHeader();
 }
 
 // ---- Page: Stocks (Yahoo Finance prices, fetched by the Mac app) ----
@@ -1680,7 +1721,8 @@ void render() {
       case PG_NET: drawNetDetail(); break;
       case PG_CLAUDE: drawClaudePage(); break;
       case PG_INFO: drawInfoPage(); break;
-      case PG_WEATHER: drawWeatherPage(); break;
+      case PG_WEATHER: drawWeatherList(); break;
+      case PG_WX: drawWeatherDetail(); break;
       case PG_STOCKS: drawStocksPage(); break;
       case PG_STOCK: drawStockDetail(); break;
       case PG_NOW: drawNowPlaying(); break;
@@ -1741,10 +1783,11 @@ void handleTap(int x, int y) {
   } else if (isMain(page) && y < 36 && x < 220) {  // Mac name: About This Mac
     page = PG_INFO;
   } else if (page == PG_WEATHER) {
-    int i = 0;
-    while (i < nChips && !(y >= CHIP_Y && x >= chips[i].x && x < chips[i].x + chips[i].w)) i++;
-    if (i == nChips) return;
-    wxSel = chips[i].idx;
+    if (y < WX_TOP || !MAC.wx.any) return;
+    int off = y - WX_TOP + wxScroll, i = off / WX_STEP;
+    if (i >= MAC.wx.n || off % WX_STEP >= WX_CARD) return;
+    wxSel = i;
+    page = PG_WX;
   } else if (page == PG_NOW) {
     if (y < NP_BTN_Y - 44 || y > NP_BTN_Y + 44 || !MAC.np.any) return;
     if (x < W / 2 - 50) Serial.println("NP prev");
@@ -1782,7 +1825,9 @@ void handleTap(int x, int y) {
 }
 
 void pollTouch() {
-  static bool down = false, wakeOnly = false, longFired = false;
+  static bool down = false, wakeOnly = false, longFired = false, scrolling = false;
+  static int scrollStart = 0;
+  static uint32_t lastScrollDraw = 0;
   static int sx, sy, lx, ly;
   static uint32_t downAt = 0;
   int x, y;
@@ -1791,6 +1836,8 @@ void pollTouch() {
       down = true;
       wakeOnly = dimmed;  // first touch on a dimmed screen only wakes it
       longFired = false;
+      scrolling = false;
+      scrollStart = wxScroll;
       downAt = millis();
       sx = lx = x;
       sy = ly = y;
@@ -1798,6 +1845,18 @@ void pollTouch() {
     lx = x;
     ly = y;
     wokenAt = millis();
+    // Drag up/down on the Weather list scrolls it
+    if (!wakeOnly && !launcher && page == PG_WEATHER && MAC.wx.any && sy >= WX_TOP && wxMaxScroll() > 0 &&
+        (scrolling || (abs(ly - sy) > 12 && abs(ly - sy) > abs(lx - sx)))) {
+      scrolling = true;
+      int want = constrain(scrollStart - (ly - sy), 0, wxMaxScroll());
+      if (want != wxScroll && millis() - lastScrollDraw > 30) {
+        wxScroll = want;
+        lastScrollDraw = millis();
+        render();
+      }
+      return;
+    }
     // Long press on a main page: open the page grid
     if (!longFired && !wakeOnly && !launcher && MAC.any && isMain(page) && millis() - downAt > 600 &&
         abs(lx - sx) < 20 && abs(ly - sy) < 20) {
@@ -1809,6 +1868,14 @@ void pollTouch() {
     down = false;
     int dx = lx - sx, dy = ly - sy;
     if (wakeOnly || longFired) return;
+    if (scrolling) {
+      int want = constrain(scrollStart - dy, 0, wxMaxScroll());
+      if (want != wxScroll) {
+        wxScroll = want;
+        render();
+      }
+      return;
+    }
     if (MAC.any && dy > 60 && abs(dy) > abs(dx) && sy < 60 && isMain(page) && !launcher) {
       launcher = true;  // swipe down from the top edge: page grid
       render();
@@ -1839,7 +1906,7 @@ void shotService() {
   if (shotRequest >= 0) {
     if (!shotActive) shotSaved = page;
     shotActive = true;
-    page = (Page)constrain((int)shotRequest, 0, (int)PG_CLOCK);
+    page = (Page)constrain((int)shotRequest, 0, (int)PG_WX);
     shotRequest = -1;
     render();
     Serial.printf("SHOT %d %d\n", W, H);

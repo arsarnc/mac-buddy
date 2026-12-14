@@ -2,7 +2,7 @@
 #pragma once
 #include <Arduino.h>
 
-#define FW_VERSION "2.17.0"  // the Mac app reads this with "HELLO" (see macPoll)
+#define FW_VERSION "2.18.0"  // the Mac app reads this with "HELLO" (see macPoll)
 
 #define MAC_HIST  150  // seconds of history kept (detail pages show all of it)
 #define OVERVIEW  60   // seconds shown on the overview graphs
@@ -40,7 +40,7 @@ struct MacInfo {
 };
 
 // Weather from Open-Meteo, fetched by the Mac app (refreshed every 10 s, data every 15 min)
-#define WX_CITIES 4
+#define WX_CITIES 8
 #define WX_HOURS  24
 #define WX_DAYS   5
 struct WxCity {

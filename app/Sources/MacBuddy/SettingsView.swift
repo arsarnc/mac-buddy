@@ -325,7 +325,7 @@ struct WeatherSection: View {
         } footer: {
             Text(settings.cities.isEmpty
                  ? "Add a city to show the Weather page. Forecasts come from Open-Meteo (free, no account)."
-                 : "Up to \(WeatherService.maxCities) cities. The first is shown first; tap another city on the board to switch. Updates every 15 minutes from Open-Meteo.")
+                 : "Up to \(WeatherService.maxCities) cities. The board lists them as cards (drag to scroll); tap one for the full forecast. Updates every 15 minutes from Open-Meteo.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }

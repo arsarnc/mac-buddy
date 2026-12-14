@@ -7,7 +7,7 @@ import UniformTypeIdentifiers
 /// "SHOT p" renders page p and holds it; "ROWS y n" returns n rows of RGB565 with a byte sum
 /// (small blocks, retried: the ESP32-S3's USB output can stall); "DONE" resumes normal drawing.
 enum Screenshots {
-    static let pages = ["1-overview", "2-cpu", "3-gpu", "4-memory", "5-network", "6-claude", "7-about", "8-weather", "9-stocks", "10-stock-detail", "11-now-playing", "12-calendar", "13-clock"]
+    static let pages = ["1-overview", "2-cpu", "3-gpu", "4-memory", "5-network", "6-claude", "7-about", "8-weather", "9-stocks", "10-stock-detail", "11-now-playing", "12-calendar", "13-clock", "14-weather-detail"]
     static let folder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Pictures/Mac Buddy")
     private static let blockRows = 16
 

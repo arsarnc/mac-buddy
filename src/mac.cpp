@@ -9,7 +9,7 @@ volatile int goRequest = -1;
 
 #define MAX_PAGE_CODE 6
 
-static char line[4096];
+static char line[12288];  // the weather line with 8 cities is about 5 KB
 
 uint16_t *artPixels = nullptr;
 static uint16_t *artBack = nullptr;  // receives the next artwork; swapped in when complete, so the old one stays up
