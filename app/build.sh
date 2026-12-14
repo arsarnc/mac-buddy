@@ -32,11 +32,14 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 # Firmware for the board, so the app can install it (Settings > General > Firmware).
 # Needs PlatformIO (https://platformio.org); set SKIP_FIRMWARE=1 to build the app without it.
-PIO="$(command -v pio || echo ~/.platformio/penv/bin/pio)"
-if [[ -z "${SKIP_FIRMWARE:-}" && -x "$PIO" ]]; then
+PIO="$(command -v pio || true)"
+for p in ~/platformio-venv/bin/pio ~/.platformio/penv/bin/pio; do [[ -z "$PIO" && -x "$p" ]] && PIO="$p"; done
+if [[ -z "${SKIP_FIRMWARE:-}" && -n "$PIO" ]]; then
   (cd .. && "$PIO" run -s)
   B=../.pio/build/esp32s3-axs15231b
   PY="$(dirname "$PIO")/python"
+  [[ -x "$PY" ]] || PY=~/.platformio/penv/bin/python  # pio installed by Homebrew etc.
+  [[ -x "$PY" ]] || PY=python3
   ESPTOOL=$(ls -d ~/.platformio/packages/tool-esptoolpy*/esptool.py | tail -1)
   BOOT_APP0=$(ls -d ~/.platformio/packages/framework-arduinoespressif32*/tools/partitions/boot_app0.bin | tail -1)
   # Same layout and flash settings as `pio run -t upload`, merged into one image written at 0x0
