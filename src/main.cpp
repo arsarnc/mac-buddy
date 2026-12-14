@@ -1334,6 +1334,7 @@ void handleTap(int x, int y) {
       MAC.np.position = npPosition();  // show the change right away; the Mac confirms within a second
       MAC.np.at = millis();
       MAC.np.playing = !MAC.np.playing;
+      MAC.np.holdUntil = millis() + 2000;  // ignore the Mac's older state meanwhile (no flicker)
     }
   } else if (page == PG_STOCKS) {
     int i = (y - ST_Y) / ST_ROW;
@@ -1443,7 +1444,7 @@ void shotService() {
 }
 
 void setup() {
-  Serial.setRxBufferSize(4096);
+  Serial.setRxBufferSize(16384);
   Serial.begin(115200);
   WiFi.mode(WIFI_OFF);  // not needed: everything comes over USB
   ledcSetup(0, 5000, 8);

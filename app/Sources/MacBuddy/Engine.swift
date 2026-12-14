@@ -267,13 +267,24 @@ final class Engine: ObservableObject {
                 if cfg.pages.contains(4), let art, artSent?.id != art.id || Date().timeIntervalSince(artSent!.at) > 20 {
                     let n = NowPlayingService.artSize
                     try p.write("ART \(art.id) \(n) \(n) \(art.data.count)\n")
-                    try p.write(art.data, timeout: 5)
-                    artSent = (art.id, Date())
+                    // 4 KB at a time, each acknowledged, so the board's receive buffer never overflows
+                    var sent = 0
+                    while sent < art.data.count {
+                        let end = min(sent + 4096, art.data.count)
+                        try p.write(art.data.subdata(in: sent..<end))
+                        guard p.readLine(prefix: "ARTACK ", timeout: 1.5) != nil else { break }
+                        sent = end
+                    }
+                    if let dump = ProcessInfo.processInfo.environment["MAC_BUDDY_DUMP"] {  // debugging
+                        let sum = art.data.reduce(UInt32(0)) { $0 &+ UInt32($1) }
+                        try? "sent \(sent) of \(art.data.count) sum \(sum)\n".write(toFile: dump + ".sent", atomically: true, encoding: .utf8)
+                    }
+                    artSent = (art.id, Date())  // on failure, the 20 s resend tries again
                 }
                 // The board's buttons; everything else it prints is log output
                 input += p.readAvailable()
                 while let nl = input.firstIndex(of: 10) {
-                    let l = String(decoding: input[..<nl], as: UTF8.self).trimmingCharacters(in: .whitespaces)
+                    let l = String(decoding: input[..<nl], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)  // the board ends lines with \r\n
                     input.removeSubrange(...nl)
                     if l.hasPrefix("NP ") { nowPlaying.command(String(l.dropFirst(3))) }
                     if let dump = ProcessInfo.processInfo.environment["MAC_BUDDY_DUMP"],

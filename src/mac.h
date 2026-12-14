@@ -2,7 +2,7 @@
 #pragma once
 #include <Arduino.h>
 
-#define FW_VERSION "2.12.0"  // the Mac app reads this with "HELLO" (see macPoll)
+#define FW_VERSION "2.13.1"  // the Mac app reads this with "HELLO" (see macPoll)
 
 #define MAC_HIST  150  // seconds of history kept (detail pages show all of it)
 #define OVERVIEW  60   // seconds shown on the overview graphs
@@ -94,8 +94,10 @@ struct NowPlaying {
   float duration, position;  // seconds
   uint32_t at;               // millis() when position was received
   uint32_t artId;            // artwork the Mac says belongs to this track
+  uint32_t holdUntil;        // after a tap on play / pause, keep that state until the Mac catches up
 };
 #define ART_MAX 200
+#define ART_CHUNK 4096  // the Mac sends artwork in chunks this size and waits for "ARTACK <bytes>"
 extern uint16_t *artPixels;  // ART_MAX x ART_MAX, in PSRAM
 extern volatile uint32_t artLoadedId;
 extern volatile uint16_t artW, artH;

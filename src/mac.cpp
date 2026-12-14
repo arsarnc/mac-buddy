@@ -14,7 +14,7 @@ uint16_t *artPixels = nullptr;
 volatile uint32_t artLoadedId = 0;
 volatile uint16_t artW = 0, artH = 0;
 // "ART <id> <w> <h> <bytes>" is followed by raw pixels; these track that transfer
-static uint32_t artId = 0, artWant = 0, artGot = 0, artLastByte = 0;
+static uint32_t artId = 0, artWant = 0, artGot = 0, artLastByte = 0, artNextAck = 0;
 static uint16_t artNW = 0, artNH = 0;
 static size_t len = 0;
 
@@ -237,7 +237,7 @@ static void handleLine() {
     NowPlaying &n = MAC.np;
     strlcpy(n.app, np["a"] | "", sizeof(n.app));
     n.any = n.app[0] != 0;
-    n.playing = np["pl"] | 0;
+    if ((int32_t)(millis() - n.holdUntil) >= 0) n.playing = np["pl"] | 0;  // else: the Mac hasn't caught up yet
     strlcpy(n.title, np["t"] | "", sizeof(n.title));
     strlcpy(n.artist, np["ar"] | "", sizeof(n.artist));
     strlcpy(n.album, np["al"] | "", sizeof(n.album));
@@ -276,14 +276,18 @@ static void handleLine() {
 
 bool macPoll() {
   bool got = false;
-  if (artWant && millis() - artLastByte > 2000) artWant = 0;  // transfer stalled: drop it
+  if (artWant && millis() - artLastByte > 300) artWant = 0;  // the Mac gave up mid-transfer: back to JSON lines
   while (Serial.available()) {
     if (artWant) {  // raw artwork bytes
       uint8_t *dst = (uint8_t *)artPixels;
       while (artGot < artWant && Serial.available()) {
-        int k = Serial.read(dst + artGot, min((uint32_t)Serial.available(), artWant - artGot));
+        int k = Serial.read(dst + artGot, min((uint32_t)Serial.available(), artNextAck - artGot));
         if (k <= 0) break;
         artGot += k;
+        if (artGot >= artNextAck) {  // chunk complete: ask for the next one
+          Serial.printf("ARTACK %lu\n", (unsigned long)artGot);
+          artNextAck = min(artGot + ART_CHUNK, artWant);
+        }
       }
       artLastByte = millis();
       if (artGot >= artWant) {
@@ -291,7 +295,9 @@ bool macPoll() {
         artH = artNH;
         artLoadedId = artId;
         artWant = 0;
-        Serial.printf("ART ok %lu\n", (unsigned long)artId);
+        uint32_t sum = 0;  // log line (the Mac ignores it): lets a debug run check the bytes arrived intact
+        for (uint32_t i = 0; i < artGot; i++) sum += dst[i];
+        Serial.printf("ART done %lu sum %lu\n", (unsigned long)artId, (unsigned long)sum);
         got = true;
       }
       continue;
@@ -322,6 +328,7 @@ bool macPoll() {
             artNH = h;
             artWant = n;
             artGot = 0;
+            artNextAck = min((uint32_t)ART_CHUNK, artWant);
             artLastByte = millis();
           }
         }
