@@ -55,7 +55,17 @@ else
   echo "Skipping firmware (PlatformIO not found): the app won't be able to install it"
 fi
 
-codesign --force --sign - "$APP"  # ad-hoc signature (runs on this Mac)
+# Sign with a local certificate if there is one: the signature then stays the same across builds,
+# so macOS keeps the Calendar and Music / Spotify permissions. Without it, an ad-hoc signature
+# (permissions are asked again after each build). Create one with ./make-signing-cert.sh
+IDENTITY="${SIGN_IDENTITY:-Mac Buddy Local Signing}"
+if security find-certificate -c "$IDENTITY" >/dev/null 2>&1; then
+  codesign --force --sign "$IDENTITY" "$APP"
+  echo "Signed with \"$IDENTITY\""
+else
+  codesign --force --sign - "$APP"
+  echo "Signed ad hoc (run ./make-signing-cert.sh once to keep permissions across builds)"
+fi
 echo "Built $APP"
 
 if [[ "${1:-}" == "install" ]]; then

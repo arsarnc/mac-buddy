@@ -262,8 +262,10 @@ speaks), so the app doesn't need esptool or Python. `build.sh` bundles one merge
 
 - macOS only (Mach/IOKit APIs and Apple Silicon sensors).
 - The app is signed only for your own Mac (ad hoc), so build it yourself as above rather than
-  copying the .app to another Mac. Each rebuild changes that signature, so macOS may ask again for
-  Calendar and Music / Spotify access.
+  copying the .app to another Mac. An ad-hoc signature changes with every rebuild, so macOS asks
+  again for Calendar and Music / Spotify access. To avoid that, run `app/make-signing-cert.sh` once:
+  it creates a local signing certificate ("Mac Buddy Local Signing", in your login keychain) that
+  `build.sh` then uses, so the signature stays the same.
 - Per-app GPU use needs admin rights, so the GPU page has no app list.
 - Claude Code usage covers Claude Code on this Mac only (CLI and the desktop app's Code tab).
   claude.ai chats, other computers and remaining plan limits are not available locally.
