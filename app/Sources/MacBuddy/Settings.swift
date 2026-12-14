@@ -16,6 +16,9 @@ struct PageKind: Identifiable, Hashable {
                  symbol: "sparkles"),
         PageKind(id: "weather", code: 2, title: "Weather", detail: "Forecast for the cities you pick below",
                  symbol: "cloud.sun"),
+        PageKind(id: "music", code: 4, title: "Now Playing",
+                 detail: "Apple Music or Spotify: song, artwork and play / pause / skip buttons",
+                 symbol: "music.note"),
         PageKind(id: "stocks", code: 3, title: "Stocks", detail: "Prices for the symbols you pick below",
                  symbol: "chart.line.uptrend.xyaxis"),
     ]

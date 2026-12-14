@@ -1,7 +1,7 @@
 # Mac Buddy
 
 A small USB side screen for your Mac: live CPU, GPU, memory, network, temperature, battery, disk,
-Claude Code token usage, weather and stock prices on a 3.5" ESP32-S3 touch display. A menu bar app
+Claude Code token usage, weather, stock prices and the song playing on a 3.5" ESP32-S3 touch display. A menu bar app
 on the Mac sends the data over the USB-C cable. The board needs no Wi-Fi.
 
 <p align="center">
@@ -31,6 +31,7 @@ Settings.
 | **Claude Code** (main) | Tokens today, current 5-hour window and when it resets, output tokens per minute, by model and project |
 | **Weather** (main) | Now, feels-like, high / low, humidity, wind, rain, sunrise / sunset, air quality (US AQI, PM2.5), next 24 hours, 5 days. Up to 4 cities: tap one at the bottom to switch |
 | **Stocks** (main) | Up to 6 symbols (stocks, ETFs, indexes, crypto, currencies) with price, change and today's chart. Tap one for a big chart, day / 52-week range and volume |
+| **Now Playing** (main) | Song, artist, album and artwork from Apple Music or Spotify, with a progress bar and previous / play-pause / next buttons that control the player on the Mac |
 | **About** (tap the Mac name) | Model (e.g. MacBook Air 15-inch, M4, 2025), macOS, chip, CPU / GPU cores, memory, storage, display, uptime, battery health |
 
 Tap a detail page to go back. Tap the Mac name at the top for About This Mac.
@@ -173,6 +174,10 @@ Everything is read without admin rights (no `sudo`).
 - Weather and air quality: [Open-Meteo](https://open-meteo.com) forecast, geocoding and air-quality
   APIs (free, no account), every 15 minutes. Air quality is the CAMS model, so it can differ from
   nearby monitoring stations.
+- Now Playing: Apple Music and Spotify through AppleScript, only while they're already running.
+  The first time, macOS asks to let Mac Buddy control them (System Settings → Privacy & Security →
+  Automation). Turn the page off in Settings and they're never asked. Artwork is sent to the board
+  as raw 200×200 RGB565 pixels.
 - Stocks: Yahoo Finance's public chart and search endpoints (unofficial, no account), every minute.
   Prices may be delayed (for example about 15 minutes for the Thai market). All of it lives in
   `app/Sources/MacBuddy/Stocks.swift`, so another source can be swapped in there.
@@ -201,6 +206,7 @@ app/Sources/MacBuddy/ the menu bar app (SwiftUI):
   ClaudeUsage.swift     Claude Code usage from its local logs
   Weather.swift         Open-Meteo forecast + air quality
   Stocks.swift          Yahoo Finance prices
+  NowPlaying.swift      Apple Music / Spotify track, artwork and controls
   Flasher.swift         installs / erases firmware through the ESP32-S3 ROM bootloader
   Settings*.swift       settings and the Settings window
 mac/                  the original Python sender (mac/run.sh) and mac/screenshot.sh
@@ -214,7 +220,9 @@ that don't answer get nothing else.
 
 Then the Mac sends one JSON line per second over USB serial (115200): stats, the clock and the
 settings (`cfg`: pages, brightness, dimming). Every 10 seconds it adds Claude Code usage (`cl`),
-weather (`wx`) and stocks (`st`). The board keeps 150 seconds of history for the graphs. See
+weather (`wx`) and stocks (`st`). Now Playing (`np`) comes every second; its artwork follows
+as `ART <id> <w> <h> <bytes>` plus raw pixels, and the board's buttons send back `NP prev`,
+`NP playpause` or `NP next`. The board keeps 150 seconds of history for the graphs. See
 `app/Sources/MacBuddy/Engine.swift` and `src/mac.cpp`.
 
 Screenshots use a small request/response exchange on the same port: `SHOT <page>` renders and holds
@@ -248,4 +256,6 @@ speaks), so the app doesn't need esptool or Python. `build.sh` bundles one merge
 - Per-app GPU use needs admin rights, so the GPU page has no app list.
 - Claude Code usage covers Claude Code on this Mac only (CLI and the desktop app's Code tab).
   claude.ai chats, other computers and remaining plan limits are not available locally.
+- Now Playing supports Apple Music and Spotify only (not browsers or other players): macOS 15.4
+  closed the system-wide "now playing" API to other apps.
 - Stock prices come from an unofficial Yahoo Finance endpoint that can change without notice.

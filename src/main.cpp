@@ -5,6 +5,7 @@
 // Tap a card (CPU / GPU / Memory / Network) for its detail page; tap a detail page to go back.
 // Swipe left/right to move between the main pages chosen in the Mac app's Settings.
 // On the Weather page, tap another city at the bottom to show it. On Stocks, tap a symbol for its chart.
+// On Now Playing, the buttons control Apple Music / Spotify on the Mac.
 // Tap the Mac name at the top for "About This Mac".
 
 #include <Arduino.h>
@@ -68,17 +69,20 @@ const uint16_t LEVEL_FILL[] = {rgb(24, 70, 50), rgb(90, 70, 20), rgb(90, 24, 24)
 static const char *LEVEL_NAME[] = {"NORMAL", "WARNING", "CRITICAL"};
 
 // ---- Pages ----
-enum Page { PG_OVERVIEW, PG_CPU, PG_GPU, PG_MEM, PG_NET, PG_CLAUDE, PG_INFO, PG_WEATHER, PG_STOCKS, PG_STOCK };
+enum Page { PG_OVERVIEW, PG_CPU, PG_GPU, PG_MEM, PG_NET, PG_CLAUDE, PG_INFO, PG_WEATHER, PG_STOCKS, PG_STOCK, PG_NOW };
 Page page = PG_OVERVIEW;
 bool shotActive = false;  // a screenshot is being pulled: no data arrives meanwhile, so do not show "No signal"
 bool live() { return macLive() || shotActive; }
 
-// Main (swipe) pages, in the order set in the Mac app. Codes: 0 Mac stats, 1 Claude Code, 2 Weather, 3 Stocks.
+// Main (swipe) pages, in the order set in the Mac app. Codes: 0 Mac stats, 1 Claude Code, 2 Weather, 3 Stocks,
+// 4 Now Playing.
 Page lastMain = PG_OVERVIEW;  // where detail pages go back to
 Page mainPage(uint8_t code) {
-  return code == 1 ? PG_CLAUDE : code == 2 ? PG_WEATHER : code == 3 ? PG_STOCKS : PG_OVERVIEW;
+  return code == 1 ? PG_CLAUDE : code == 2 ? PG_WEATHER : code == 3 ? PG_STOCKS : code == 4 ? PG_NOW : PG_OVERVIEW;
 }
-bool isMain(Page p) { return p == PG_OVERVIEW || p == PG_CLAUDE || p == PG_WEATHER || p == PG_STOCKS; }
+bool isMain(Page p) {
+  return p == PG_OVERVIEW || p == PG_CLAUDE || p == PG_WEATHER || p == PG_STOCKS || p == PG_NOW;
+}
 int mainCount() { return MAC.cfg.nPages ? MAC.cfg.nPages : 1; }
 Page mainAt(int i) { return MAC.cfg.nPages ? mainPage(MAC.cfg.pages[i]) : PG_OVERVIEW; }
 int mainIndex(Page p) {
@@ -1084,6 +1088,106 @@ void drawStockDetail() {
   text(u8g2_font_helvR08_tf, MUTED, W / 2, 466, "Yahoo Finance - prices may be delayed", CENTER);
 }
 
+// ---- Page: Now Playing (Apple Music / Spotify) ----
+#define ART_X 60
+#define ART_Y 58
+#define NP_BTN_Y 418  // centre line of the prev / play / next buttons
+
+// Shortens s with "..." until it fits in maxW pixels
+void fitText(char *s, const uint8_t *font, int maxW) {
+  if (textWidth(font, s) <= maxW) return;
+  size_t n = strlen(s);
+  while (n > 1) {
+    do n--;
+    while (n > 0 && (s[n] & 0xC0) == 0x80);  // don't cut a UTF-8 character in half
+    s[n] = 0;
+    char t[72];
+    snprintf(t, sizeof(t), "%s...", s);
+    if (textWidth(font, t) <= maxW) {
+      strcpy(s, t);
+      return;
+    }
+  }
+}
+
+void fmtMinSec(char *buf, size_t n, float sec) {
+  int s = max(0, (int)sec);
+  snprintf(buf, n, "%d:%02d", s / 60, s % 60);
+}
+
+float npPosition() {
+  const NowPlaying &n = MAC.np;
+  float p = n.position + (n.playing ? (millis() - n.at) / 1000.0f : 0);
+  return n.duration > 0 ? min(p, n.duration) : p;
+}
+
+void drawNowPlaying() {
+  drawHeader();
+  const NowPlaying &n = MAC.np;
+  if (!n.any) {
+    gfx->fillRoundRect(ART_X, ART_Y, ART_MAX, ART_MAX, 16, CARD);
+    // music note
+    gfx->fillCircle(ART_X + 82, ART_Y + 132, 18, GRID);
+    gfx->fillRect(ART_X + 96, ART_Y + 56, 6, 78, GRID);
+    gfx->fillTriangle(ART_X + 96, ART_Y + 56, ART_X + 134, ART_Y + 72, ART_X + 96, ART_Y + 84, GRID);
+    text(u8g2_font_helvB14_tf, TXT, W / 2, 300, "Nothing playing", CENTER);
+    text(u8g2_font_helvR10_tf, MUTED, W / 2, 326, "Play something in Apple Music or Spotify", CENTER);
+    return;
+  }
+  char buf[72];
+
+  // Artwork (or a placeholder while it loads)
+  if (artPixels && artLoadedId && artLoadedId == n.artId && artW && artH) {
+    gfx->draw16bitRGBBitmap(ART_X + (ART_MAX - artW) / 2, ART_Y + (ART_MAX - artH) / 2, artPixels, artW, artH);
+  } else {
+    gfx->fillRoundRect(ART_X, ART_Y, ART_MAX, ART_MAX, 16, CARD);
+    gfx->fillCircle(ART_X + 82, ART_Y + 132, 18, GRID);
+    gfx->fillRect(ART_X + 96, ART_Y + 56, 6, 78, GRID);
+  }
+
+  // Song
+  strlcpy(buf, n.title, sizeof(buf));
+  fitText(buf, u8g2_font_helvB14_tf, 292);
+  text(u8g2_font_helvB14_tf, TXT, W / 2, 286, buf, CENTER);
+  strlcpy(buf, n.artist, sizeof(buf));
+  fitText(buf, u8g2_font_helvR12_tf, 292);
+  text(u8g2_font_helvR12_tf, ACCENT, W / 2, 308, buf, CENTER);
+  strlcpy(buf, n.album, sizeof(buf));
+  fitText(buf, u8g2_font_helvR10_tf, 292);
+  text(u8g2_font_helvR10_tf, MUTED, W / 2, 328, buf, CENTER);
+
+  // Progress
+  float pos = npPosition();
+  gfx->fillRoundRect(24, 344, 272, 6, 3, GRID);
+  if (n.duration > 0) {
+    int w = (int)(272 * constrain(pos / n.duration, 0.0f, 1.0f));
+    if (w > 0) gfx->fillRoundRect(24, 344, w, 6, 3, TXT);
+    gfx->fillCircle(24 + w, 347, 6, TXT);
+    fmtMinSec(buf, sizeof(buf), pos);
+    text(u8g2_font_helvR08_tf, MUTED, 24, 368, buf);
+    snprintf(buf, sizeof(buf), "-");
+    fmtMinSec(buf + 1, sizeof(buf) - 1, n.duration - pos);
+    text(u8g2_font_helvR08_tf, MUTED, 296, 368, buf, RIGHT);
+  }
+
+  // Buttons: previous, play / pause, next
+  int cy = NP_BTN_Y;
+  for (int d = 0; d < 2; d++) {  // |<<   >>|
+    int s = d ? 1 : -1, x = W / 2 + s * 92;
+    gfx->fillTriangle(x - s * 16, cy - 11, x - s * 16, cy + 11, x - s * 2, cy, TXT);  // points outwards
+    gfx->fillTriangle(x - s * 2, cy - 11, x - s * 2, cy + 11, x + s * 12, cy, TXT);
+    gfx->fillRect(s > 0 ? x + 12 : x - 16, cy - 11, 4, 23, TXT);
+  }
+  gfx->fillCircle(W / 2, cy, 32, TXT);
+  if (n.playing) {
+    gfx->fillRect(W / 2 - 11, cy - 13, 8, 26, BG);
+    gfx->fillRect(W / 2 + 3, cy - 13, 8, 26, BG);
+  } else {
+    gfx->fillTriangle(W / 2 - 9, cy - 15, W / 2 - 9, cy + 15, W / 2 + 15, cy, BG);
+  }
+  text(u8g2_font_helvR08_tf, MUTED, W / 2, 470, n.app, CENTER);
+}
+
 // ---- Page: About This Mac (tap the Mac name at the top) ----
 void laptopIcon(int x, int y, uint16_t c) {
   gfx->fillRoundRect(x + 8, y, 56, 38, 4, c);
@@ -1169,6 +1273,7 @@ void render() {
       case PG_WEATHER: drawWeatherPage(); break;
       case PG_STOCKS: drawStocksPage(); break;
       case PG_STOCK: drawStockDetail(); break;
+      case PG_NOW: drawNowPlaying(); break;
     }
   gfx->flush();
 }
@@ -1220,6 +1325,16 @@ void handleTap(int x, int y) {
     while (i < nChips && !(y >= CHIP_Y && x >= chips[i].x && x < chips[i].x + chips[i].w)) i++;
     if (i == nChips) return;
     wxSel = chips[i].idx;
+  } else if (page == PG_NOW) {
+    if (y < NP_BTN_Y - 44 || y > NP_BTN_Y + 44 || !MAC.np.any) return;
+    if (x < W / 2 - 50) Serial.println("NP prev");
+    else if (x > W / 2 + 50) Serial.println("NP next");
+    else {
+      Serial.println("NP playpause");
+      MAC.np.position = npPosition();  // show the change right away; the Mac confirms within a second
+      MAC.np.at = millis();
+      MAC.np.playing = !MAC.np.playing;
+    }
   } else if (page == PG_STOCKS) {
     int i = (y - ST_Y) / ST_ROW;
     if (y < ST_Y || i >= MAC.st.n) return;
@@ -1287,7 +1402,7 @@ void shotService() {
   if (shotRequest >= 0) {
     if (!shotActive) shotSaved = page;
     shotActive = true;
-    page = (Page)constrain((int)shotRequest, 0, (int)PG_STOCK);
+    page = (Page)constrain((int)shotRequest, 0, (int)PG_NOW);
     shotRequest = -1;
     render();
     Serial.printf("SHOT %d %d\n", W, H);

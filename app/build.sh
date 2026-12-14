@@ -27,6 +27,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSUIElement</key><true/>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSAppleEventsUsageDescription</key><string>Mac Buddy shows the song playing in Music or Spotify on the board, and its play, pause and skip buttons control them.</string>
 </dict>
 </plist>
 PLIST

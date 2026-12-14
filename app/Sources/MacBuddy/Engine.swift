@@ -136,6 +136,10 @@ final class Engine: ObservableObject {
         let claude = ClaudeUsage()
         let weather = WeatherService()
         let stocks = StockService()
+        let nowPlaying = NowPlayingService()
+        nowPlaying.start()
+        var artSent: (id: UInt32, at: Date)?
+        var input: [UInt8] = []  // lines from the board ("NP next", ...)
         let host = computerName()
         _ = cpu.sample()
         var topCpu: [[Any]] = [], topMem: [[Any]] = []
@@ -239,6 +243,12 @@ final class Engine: ObservableObject {
             if tick % 10 == 3, let wx = weather.current(cities: cfg.cities, fahrenheit: cfg.fahrenheit) {
                 msg["wx"] = wx
             }
+            let (np, art) = nowPlaying.current()
+            msg["np"] = np.app.isEmpty ? ["a": ""] as [String: Any] : [
+                "a": np.app == "Music" ? "Apple Music" : np.app, "pl": np.playing,
+                "t": np.title, "ar": np.artist, "al": np.album,
+                "d": Int(np.duration.rounded()), "p": round1(np.position), "ai": Int(art?.id ?? 0),
+            ]
             if tick % 10 == 7, let st = stocks.current(cfg.tickers) { msg["st"] = st }
             if tick % 10 == 5 {
                 aboutLock.lock()
@@ -253,7 +263,30 @@ final class Engine: ObservableObject {
                     try? line.write(toFile: dump, atomically: true, encoding: .utf8)
                 }
                 try p.write(line)
-                p.drainInput()  // ignore the board's own log output
+                // Artwork (raw RGB565) when the track changes, and every 20 s in case the board restarted
+                if cfg.pages.contains(4), let art, artSent?.id != art.id || Date().timeIntervalSince(artSent!.at) > 20 {
+                    let n = NowPlayingService.artSize
+                    try p.write("ART \(art.id) \(n) \(n) \(art.data.count)\n")
+                    try p.write(art.data, timeout: 5)
+                    artSent = (art.id, Date())
+                }
+                // The board's buttons; everything else it prints is log output
+                input += p.readAvailable()
+                while let nl = input.firstIndex(of: 10) {
+                    let l = String(decoding: input[..<nl], as: UTF8.self).trimmingCharacters(in: .whitespaces)
+                    input.removeSubrange(...nl)
+                    if l.hasPrefix("NP ") { nowPlaying.command(String(l.dropFirst(3))) }
+                    if let dump = ProcessInfo.processInfo.environment["MAC_BUDDY_DUMP"],
+                       let h = FileHandle(forWritingAtPath: dump + ".board") ?? {
+                           FileManager.default.createFile(atPath: dump + ".board", contents: nil)
+                           return FileHandle(forWritingAtPath: dump + ".board")
+                       }() {
+                        h.seekToEndOfFile()
+                        h.write(Data((l + "\n").utf8))
+                        h.closeFile()
+                    }
+                }
+                if input.count > 4096 { input.removeAll() }
                 if takeShotRequest() {
                     publish(.busy("Taking screenshots…"))
                     let result = Screenshots.take(p)

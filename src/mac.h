@@ -2,7 +2,7 @@
 #pragma once
 #include <Arduino.h>
 
-#define FW_VERSION "2.11.0"  // the Mac app reads this with "HELLO" (see macPoll)
+#define FW_VERSION "2.12.0"  // the Mac app reads this with "HELLO" (see macPoll)
 
 #define MAC_HIST  150  // seconds of history kept (detail pages show all of it)
 #define OVERVIEW  60   // seconds shown on the overview graphs
@@ -86,10 +86,24 @@ struct StockStats {
   uint8_t n;
 };
 
+// Now Playing (Apple Music / Spotify), every second. Artwork arrives separately as raw RGB565.
+struct NowPlaying {
+  bool any;  // something is playing or paused
+  bool playing;
+  char app[12], title[64], artist[48], album[48];
+  float duration, position;  // seconds
+  uint32_t at;               // millis() when position was received
+  uint32_t artId;            // artwork the Mac says belongs to this track
+};
+#define ART_MAX 200
+extern uint16_t *artPixels;  // ART_MAX x ART_MAX, in PSRAM
+extern volatile uint32_t artLoadedId;
+extern volatile uint16_t artW, artH;
+
 // Settings from the Mac app (sent with every sample; defaults if the sender doesn't send them)
 #define MAX_MAIN 8
 struct BoardCfg {
-  uint8_t pages[MAX_MAIN];  // main (swipe) pages in order: 0 Mac stats, 1 Claude Code, 2 Weather, 3 Stocks
+  uint8_t pages[MAX_MAIN];  // main (swipe) pages in order: 0 Mac stats, 1 Claude Code, 2 Weather, 3 Stocks, 4 Now Playing
   uint8_t nPages;
   uint8_t bright;           // backlight %
   uint32_t idleDimMs;       // dim after this long without a touch (0 = only when the Mac stops sending)
@@ -129,6 +143,8 @@ struct MacStats {
   WxStats wx;
   // Stocks
   StockStats st;
+  // Now Playing
+  NowPlaying np;
   // Clock
   long tzOffset;  // Mac's UTC offset in seconds
   bool timeSet;   // clock has been set from the Mac

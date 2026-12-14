@@ -6,9 +6,16 @@ MacStats MAC = {{{0, 1}, 2, 80, 0, false}};
 volatile int shotRequest = -1, rowsY = -1, rowsN = 0;
 volatile bool shotDone = false;
 
-#define MAX_PAGE_CODE 3
+#define MAX_PAGE_CODE 4
 
 static char line[4096];
+
+uint16_t *artPixels = nullptr;
+volatile uint32_t artLoadedId = 0;
+volatile uint16_t artW = 0, artH = 0;
+// "ART <id> <w> <h> <bytes>" is followed by raw pixels; these track that transfer
+static uint32_t artId = 0, artWant = 0, artGot = 0, artLastByte = 0;
+static uint16_t artNW = 0, artNH = 0;
 static size_t len = 0;
 
 static uint8_t readTop(JsonArrayConst arr, TopProc *out) {
@@ -225,6 +232,21 @@ static void handleLine() {
     k.any = k.n > 0;
   }
 
+  JsonObjectConst np = doc["np"];
+  if (!np.isNull()) {
+    NowPlaying &n = MAC.np;
+    strlcpy(n.app, np["a"] | "", sizeof(n.app));
+    n.any = n.app[0] != 0;
+    n.playing = np["pl"] | 0;
+    strlcpy(n.title, np["t"] | "", sizeof(n.title));
+    strlcpy(n.artist, np["ar"] | "", sizeof(n.artist));
+    strlcpy(n.album, np["al"] | "", sizeof(n.album));
+    n.duration = np["d"] | 0.0f;
+    n.position = np["p"] | 0.0f;
+    n.at = millis();
+    n.artId = np["ai"] | 0UL;
+  }
+
   MAC.bat = doc["bat"] | -1;
   MAC.charging = doc["chg"] | 0;
   MAC.onAC = doc["ac"] | 0;
@@ -254,7 +276,26 @@ static void handleLine() {
 
 bool macPoll() {
   bool got = false;
+  if (artWant && millis() - artLastByte > 2000) artWant = 0;  // transfer stalled: drop it
   while (Serial.available()) {
+    if (artWant) {  // raw artwork bytes
+      uint8_t *dst = (uint8_t *)artPixels;
+      while (artGot < artWant && Serial.available()) {
+        int k = Serial.read(dst + artGot, min((uint32_t)Serial.available(), artWant - artGot));
+        if (k <= 0) break;
+        artGot += k;
+      }
+      artLastByte = millis();
+      if (artGot >= artWant) {
+        artW = artNW;
+        artH = artNH;
+        artLoadedId = artId;
+        artWant = 0;
+        Serial.printf("ART ok %lu\n", (unsigned long)artId);
+        got = true;
+      }
+      continue;
+    }
     char c = Serial.read();
     if (c == '\n') {
       line[len] = 0;
@@ -268,6 +309,21 @@ bool macPoll() {
         if (sscanf(line + 5, "%d %d", &y, &n) == 2) {
           rowsN = n;
           rowsY = y;
+        }
+      } else if (len > 4 && !strncmp(line, "ART ", 4)) {
+        unsigned long id = 0, w = 0, h = 0, n = 0;
+        if (sscanf(line + 4, "%lu %lu %lu %lu", &id, &w, &h, &n) == 4 && w <= ART_MAX && h <= ART_MAX &&
+            n == w * h * 2) {
+          if (!artPixels) artPixels = (uint16_t *)ps_malloc(ART_MAX * ART_MAX * 2);
+          if (artPixels) {
+            artLoadedId = 0;  // being replaced
+            artId = id;
+            artNW = w;
+            artNH = h;
+            artWant = n;
+            artGot = 0;
+            artLastByte = millis();
+          }
         }
       } else if (!strcmp(line, "HELLO")) {  // the Mac app checks this board runs Mac Buddy
         Serial.printf("MACBUDDY %s\n", FW_VERSION);
