@@ -5,8 +5,10 @@ struct Ticker: Codable, Hashable, Identifiable {
     var symbol: String  // "AAPL", "PTT.BK", "BTC-USD", "^SET.BK"
     var name: String
     var exchange: String
+    var lines: [Double]? = nil  // price lines: the board flashes when the price crosses one
 
     var id: String { symbol }
+    static let maxLines = 4
 }
 
 /// Prices from Yahoo Finance's public chart endpoint (unofficial, no API key; quotes may be delayed).
@@ -21,6 +23,9 @@ final class StockService {
     private var payloadKey = ""
     private var fetchingKey: String?
     private var nextFetch = Date.distantPast
+    private let alerts: StockAlerts
+
+    init(alerts: StockAlerts) { self.alerts = alerts }
 
     /// Yahoo's symbol search (the same one as the search box on its website).
     static func search(_ query: String) async throws -> [Ticker] {
@@ -42,7 +47,7 @@ final class StockService {
     /// The latest prices for these tickers, or nil while the first fetch is loading.
     func current(_ tickers: [Ticker]) -> [String: Any]? {
         guard !tickers.isEmpty else { return nil }
-        let key = tickers.map(\.symbol).joined(separator: ";")
+        let key = tickers.map { $0.symbol + "\($0.lines ?? [])" }.joined(separator: ";")  // new lines refetch
         lock.lock()
         defer { lock.unlock() }
         if fetchingKey == nil && (key != payloadKey || Date() >= nextFetch) {
@@ -54,6 +59,7 @@ final class StockService {
 
     private func fetch(_ tickers: [Ticker], _ key: String) {
         let out = tickers.compactMap(Self.quote)
+        alerts.check(tickers, out)
         lock.lock()
         fetchingKey = nil
         if !out.isEmpty {
@@ -109,7 +115,7 @@ final class StockService {
         let frac = end > start ? min(1, max(0.02, Double(lastT - start) / Double(end - start))) : 1
 
         let dp = m["priceHint"] as? Int ?? 2
-        return [
+        var out: [String: Any] = [
             "s": t.symbol, "n": t.name, "x": (m["fullExchangeName"] as? String) ?? t.exchange,
             "cur": (m["currency"] as? String) ?? "",
             "p": price, "pc": prev, "hi": num("regularMarketDayHigh"), "lo": num("regularMarketDayLow"),
@@ -118,6 +124,8 @@ final class StockService {
             "o": open, "dp": dp, "ts": start, "te": end, "fr": round2(frac),
             "g": graph.map { rounded($0, dp) },
         ]
+        if let l = t.lines, !l.isEmpty { out["ln"] = l }  // price lines, drawn on the chart
+        return out
     }
 
     private static func rounded(_ v: Double, _ dp: Int) -> Double {

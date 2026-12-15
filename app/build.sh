@@ -29,6 +29,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHighResolutionCapable</key><true/>
   <key>NSLocationUsageDescription</key><string>Mac Buddy shows the weather where you are on the board.</string>
   <key>NSLocationWhenInUseUsageDescription</key><string>Mac Buddy shows the weather where you are on the board.</string>
+  <key>NSBluetoothAlwaysUsageDescription</key><string>Mac Buddy can send to the board over Bluetooth instead of the USB cable.</string>
   <key>NSCalendarsFullAccessUsageDescription</key><string>Mac Buddy shows your next meetings and today's events on the board.</string>
   <key>NSCalendarsUsageDescription</key><string>Mac Buddy shows your next meetings and today's events on the board.</string>
   <key>NSAppleEventsUsageDescription</key><string>Mac Buddy shows the song playing in Music or Spotify on the board, and its play, pause and skip buttons control them.</string>

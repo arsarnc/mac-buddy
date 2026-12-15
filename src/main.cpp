@@ -15,6 +15,7 @@
 #include <U8g2lib.h>  // fonts (must come before Arduino_GFX)
 #include <Arduino_GFX_Library.h>
 #include "mac.h"
+#include "ble.h"
 
 
 // ---- Pins (JC3248W535) ----
@@ -321,7 +322,7 @@ void topList(int y, int h, const char *title, const TopProc *rows, int n, const 
 void drawWaiting() {
   text(u8g2_font_helvB18_tf, TXT, W / 2, 150, "Mac Monitor", CENTER);
   text(u8g2_font_helvR10_tf, MUTED, W / 2, 176, "v" FW_VERSION, CENTER);
-  const char *lines[] = {"1. Plug this screen into your Mac", "    with the USB-C cable", "2. On the Mac, open:",
+  const char *lines[] = {"1. Plug this screen into your Mac", "    (or turn on Bluetooth in the app)", "2. On the Mac, open:",
                          "Mac Buddy", "3. Stats appear here in a second"};
   for (int i = 0; i < 5; i++)
     text(i == 3 ? u8g2_font_helvB12_tf : u8g2_font_helvR12_tf, i == 3 ? ACCENT : MUTED, 36, 230 + i * 30, lines[i]);
@@ -334,7 +335,7 @@ void drawHeader(bool clock = true) {
   text(u8g2_font_helvB12_tf, TXT, 14, 26, MAC.host);
   chevron(20 + textWidth(u8g2_font_helvB12_tf, MAC.host), 20, MUTED);  // tap for About This Mac
   gfx->fillCircle(18, 42, 4, isLive ? CPUC : C_BAD);
-  text(u8g2_font_helvR08_tf, MUTED, 28, 46, isLive ? "USB live" : "No signal - is Mac Buddy running?");
+  text(u8g2_font_helvR08_tf, MUTED, 28, 46, isLive ? (macLink == 2 ? "Bluetooth live" : "USB live") : "No signal - is Mac Buddy running?");
   if (MAC.timeSet && clock) {
     time_t t = time(nullptr) + MAC.tzOffset;
     struct tm tm;
@@ -1061,6 +1062,12 @@ void stockGraph(const Stock &s, int x, int y, int w, int h, bool fill) {
   if (s.ng < 2) return;
   float lo = s.prev, hi = s.prev;
   for (int i = 0; i < s.ng; i++) lo = min(lo, s.g[i]), hi = max(hi, s.g[i]);
+  // Price lines (detail chart only): widen the range to show the ones near today's prices;
+  // farther ones get a marker on the top or bottom edge instead of squashing the chart
+  float span = max(hi - lo, s.prev * 0.002f);
+  if (fill)
+    for (int i = 0; i < s.nl; i++)
+      if (s.ln[i] >= lo - span && s.ln[i] <= hi + span) lo = min(lo, s.ln[i]), hi = max(hi, s.ln[i]);
   float pad = max((hi - lo) * 0.08f, s.prev * 0.001f);
   lo -= pad;
   hi += pad;
@@ -1085,7 +1092,31 @@ void stockGraph(const Stock &s, int x, int y, int w, int h, bool fill) {
       pyv = gy;
     }
   }
-  if (fill) gfx->fillCircle(px, pyv, 3, c);
+  if (fill) {
+    const uint16_t LINEC = rgb(250, 190, 60);
+    char buf[24], t[28];
+    for (int i = 0; i < s.nl; i++) {
+      float v = s.ln[i];
+      fmtPrice(buf, sizeof(buf), v, s.dp);
+      if (v > lo && v < hi) {  // dashed line, value above its right end
+        int ly = py(v);
+        for (int gx = x; gx < x + w; gx += 8) gfx->drawFastHLine(gx, ly, 5, LINEC);
+        int ty = ly > y + 14 ? ly - 3 : ly + 12;
+        int tw = textWidth(u8g2_font_helvR08_tf, buf);
+        gfx->fillRect(x + w - tw - 4, ty - 9, tw + 4, 11, CARD);
+        text(u8g2_font_helvR08_tf, LINEC, x + w - 2, ty, buf, RIGHT);
+      } else {  // off the chart: arrow + value on the edge it's beyond
+        bool above = v >= hi;
+        int ey = above ? y + 2 : y + h - 3;
+        int ax = x + w - 4;
+        if (above) gfx->fillTriangle(ax, ey - 2, ax - 4, ey + 4, ax + 4, ey + 4, LINEC);
+        else gfx->fillTriangle(ax, ey + 2, ax - 4, ey - 4, ax + 4, ey - 4, LINEC);
+        snprintf(t, sizeof(t), "%s", buf);
+        text(u8g2_font_helvR08_tf, LINEC, ax - 8, above ? ey + 7 : ey + 1, t, RIGHT);
+      }
+    }
+    gfx->fillCircle(px, pyv, 3, c);
+  }
 }
 
 void changeChip(int xRight, int y, int w, float pct) {
@@ -1709,9 +1740,67 @@ void drawInfoPage() {
   text(u8g2_font_helvR08_tf, MUTED, W / 2, 466, "Mac Buddy  -  firmware v" FW_VERSION, CENTER);
 }
 
+// ---- Stock price-line alert: the whole screen flashes until Dismiss is tapped ----
+static uint32_t alertDismissed = 0;  // hidden at once on tap, before the Mac hears about it
+#define ALERT_BTN_Y 384
+#define ALERT_BTN_H 64
+
+bool alertShowing() { return MAC.alert.any && MAC.alert.id != alertDismissed; }
+
+void dismissAlert() {
+  alertDismissed = MAC.alert.id;
+  macPrintf("ALERTOK %lu\n", (unsigned long)MAC.alert.id);
+}
+
+void drawAlert() {
+  const StockAlert &a = MAC.alert;
+  bool on = (millis() / 500) % 2 == 0;  // flash twice a second
+  uint16_t dirC = a.up ? UPC : DOWNC;
+  uint16_t bg = on ? dirC : BG, fg = on ? BG : TXT, accent = on ? BG : dirC;
+  gfx->fillScreen(bg);
+  char buf[48];
+  // Arrow
+  int cx = W / 2, ty = 40, by = 120;
+  if (a.up) gfx->fillTriangle(cx, ty, cx - 46, by, cx + 46, by, accent);
+  else gfx->fillTriangle(cx, by, cx - 46, ty, cx + 46, ty, accent);
+  text(u8g2_font_helvB18_tf, fg, W / 2, 168, a.up ? "CROSSED ABOVE" : "CROSSED BELOW", CENTER);
+  text(u8g2_font_helvB24_tf, fg, W / 2, 214, a.sym, CENTER);
+  text(fontFor(a.name, u8g2_font_helvR12_tf), fg, W / 2, 240, a.name, CENTER);
+  snprintf(buf, sizeof(buf), "%.*f", a.dp, a.line);
+  text(u8g2_font_helvR12_tf, fg, 40, 288, "Line");
+  text(u8g2_font_helvB18_tf, fg, 280, 290, buf, RIGHT);
+  snprintf(buf, sizeof(buf), "%.*f %s", a.dp, a.price, a.cur);
+  text(u8g2_font_helvR12_tf, fg, 40, 324, "Now");
+  text(u8g2_font_helvB18_tf, fg, 280, 326, buf, RIGHT);
+  if (a.t > 0) {
+    time_t t = a.t + MAC.tzOffset;
+    struct tm tm;
+    gmtime_r(&t, &tm);
+    if (a.count > 1) snprintf(buf, sizeof(buf), "at %02d:%02d  -  %d more after this", tm.tm_hour, tm.tm_min, a.count - 1);
+    else snprintf(buf, sizeof(buf), "at %02d:%02d", tm.tm_hour, tm.tm_min);
+    text(u8g2_font_helvR10_tf, fg, W / 2, 358, buf, CENTER);
+  }
+  gfx->fillRoundRect(30, ALERT_BTN_Y, W - 60, ALERT_BTN_H, 16, on ? BG : TXT);
+  text(u8g2_font_helvB18_tf, on ? dirC : BG, W / 2, ALERT_BTN_Y + 41, "Dismiss", CENTER);
+}
+
+// Bluetooth pairing: the Mac asks for this code the first time it connects
+void drawPairing() {
+  char buf[16];
+  gfx->fillRoundRect(20, 150, 280, 180, 16, CARD);
+  gfx->drawRoundRect(20, 150, 280, 180, 16, ACCENT);
+  text(u8g2_font_helvB14_tf, TXT, W / 2, 186, "Bluetooth pairing", CENTER);
+  text(u8g2_font_helvR10_tf, MUTED, W / 2, 210, "Type this code on your Mac:", CENTER);
+  uint32_t k = blePasskey;
+  snprintf(buf, sizeof(buf), "%03lu %03lu", (unsigned long)(k / 1000), (unsigned long)(k % 1000));
+  text(u8g2_font_logisoso32_tn, ACCENT, W / 2, 272, buf, CENTER);
+  text(u8g2_font_helvR08_tf, MUTED, W / 2, 308, "Only if you're connecting Mac Buddy right now", CENTER);
+}
+
 void render() {
   gfx->fillScreen(BG);
   if (!MAC.any) drawWaiting();
+  else if (alertShowing()) drawAlert();
   else if (launcher) drawLauncher();
   else switch (page) {
       case PG_OVERVIEW: drawOverview(); break;
@@ -1729,6 +1818,7 @@ void render() {
       case PG_CAL: drawCalendarPage(); break;
       case PG_CLOCK: drawClockPage(); break;
     }
+  if (blePasskey) drawPairing();
   gfx->flush();
 }
 
@@ -1790,10 +1880,10 @@ void handleTap(int x, int y) {
     page = PG_WX;
   } else if (page == PG_NOW) {
     if (y < NP_BTN_Y - 44 || y > NP_BTN_Y + 44 || !MAC.np.any) return;
-    if (x < W / 2 - 50) Serial.println("NP prev");
-    else if (x > W / 2 + 50) Serial.println("NP next");
+    if (x < W / 2 - 50) macPrintf("NP prev\n");
+    else if (x > W / 2 + 50) macPrintf("NP next\n");
     else {
-      Serial.println("NP playpause");
+      macPrintf("NP playpause\n");
       MAC.np.position = npPosition();  // show the change right away; the Mac confirms within a second
       MAC.np.at = millis();
       MAC.np.playing = !MAC.np.playing;
@@ -1831,6 +1921,23 @@ void pollTouch() {
   static int sx, sy, lx, ly;
   static uint32_t downAt = 0;
   int x, y;
+  if (alertShowing()) {  // the alert takes every touch: only its button does anything
+    static bool aDown = false;
+    static int ay = 0;
+    down = false;
+    if (readTouch(x, y)) {
+      aDown = true;
+      ay = y;
+      wokenAt = millis();
+    } else if (aDown) {
+      aDown = false;
+      if (ay >= ALERT_BTN_Y - 16 && ay <= ALERT_BTN_Y + ALERT_BTN_H + 16) {
+        dismissAlert();
+        render();
+      }
+    }
+    return;
+  }
   if (readTouch(x, y)) {
     if (!down) {
       down = true;
@@ -1949,7 +2056,10 @@ void shotService() {
 void setup() {
   Serial.setRxBufferSize(16384);
   Serial.begin(115200);
-  WiFi.mode(WIFI_OFF);  // not needed: everything comes over USB
+  // Never wait on USB: on Bluetooth the Mac may keep the port closed, and a full USB buffer would
+  // stall the loop 100 ms per print (Bluetooth data then piles up and gets dropped)
+  Serial.setTxTimeoutMs(0);
+  WiFi.mode(WIFI_OFF);  // not needed: everything comes over USB or Bluetooth
   ledcSetup(0, 5000, 8);
   ledcAttachPin(LCD_BL, 0);
   applyBacklight();
@@ -1957,6 +2067,7 @@ void setup() {
   gfx->setUTF8Print(true);
   Wire.begin(TP_SDA, TP_SCL, 400000);
   render();
+  bleBegin();
   Serial.printf("Mac Monitor v%s ready\n", FW_VERSION);
 }
 
@@ -1991,6 +2102,12 @@ void loop() {
     render();
   }
   if (isMain(page)) lastMain = page;
+  static uint32_t shownKey = 0;  // a Bluetooth pairing code appeared or went away: show it now
+  if (blePasskey != shownKey) {
+    shownKey = blePasskey;
+    wokenAt = millis();
+    render();
+  }
 
   static uint32_t lastTouchPoll = 0;
   if (millis() - lastTouchPoll >= 20) {
@@ -1999,9 +2116,11 @@ void loop() {
   }
   applyBacklight();
 
-  static uint32_t lastSec = 0;
-  uint32_t s = millis() / 1000;
-  if (fresh || s != lastSec) render();  // redraw on new data, and each second for the clock / status
+  static uint32_t lastSec = 0, lastFlash = 0;
+  uint32_t s = millis() / 1000, flash = millis() / 500;
+  if (alertShowing()) wokenAt = millis();  // keep the screen bright while it flashes
+  if (fresh || s != lastSec || (alertShowing() && flash != lastFlash)) render();
+  lastFlash = flash;  // redraw on new data, and each second for the clock / status
   lastSec = s;
   delay(5);
 }

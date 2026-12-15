@@ -80,6 +80,11 @@ struct MenuContent: View {
     var body: some View {
         Text(statusText)
         if let m = engine.lastMessage { Text(m) }
+        if engine.stockAlerts > 0 {
+            Button(engine.stockAlerts == 1 ? "Dismiss Stock Alert" : "Dismiss \(engine.stockAlerts) Stock Alerts") {
+                engine.alerts.dismissAll()
+            }
+        }
         Divider()
         Menu("Show on Board") {
             let codes = BoardConfig.current.pages
@@ -113,9 +118,14 @@ struct MenuContent: View {
 
     private var statusText: String {
         switch engine.state {
-        case .waiting: return "Waiting for the board on USB…"
+        case .waiting:
+            switch settings.connection {
+            case .usb: return "Waiting for the board on USB…"
+            case .auto: return "Waiting for the board on USB or Bluetooth…"
+            case .bluetooth: return "Waiting for the board on Bluetooth…"
+            }
         case .noFirmware: return "Board found, but it needs the Mac Buddy firmware (see Settings)"
-        case .connected(let p): return "Connected: " + (p as NSString).lastPathComponent
+        case .connected(let p): return "Connected: " + p
         case .busy(let s): return s
         }
     }

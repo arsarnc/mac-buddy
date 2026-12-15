@@ -1,6 +1,8 @@
 #include "mac.h"
 #include <ArduinoJson.h>
 #include <sys/time.h>
+#include <stdarg.h>
+#include "ble.h"
 
 MacStats MAC = {{{0, 1}, 2, 80, 0, 0, false}};
 volatile int shotRequest = -1, rowsY = -1, rowsN = 0;
@@ -17,7 +19,7 @@ static uint32_t artNeedAt = 0;
 volatile uint32_t artLoadedId = 0;
 volatile uint16_t artW = 0, artH = 0;
 // "ART <id> <w> <h> <bytes>" is followed by raw pixels; these track that transfer
-static uint32_t artId = 0, artWant = 0, artGot = 0, artLastByte = 0, artNextAck = 0;
+static uint32_t artId = 0, artWant = 0, artGot = 0, artNextAck = 0;
 static uint16_t artNW = 0, artNH = 0;
 static size_t len = 0;
 
@@ -179,7 +181,7 @@ static void handleLine() {
       x.humidity = c["hm"] | 0;
       x.aqi = c["aq"] | -1;
       x.tz = c["tz"] | 0L;
-      x.here = c["cur"] | false;
+      x.here = (c["cur"] | 0) != 0;  // the Mac sends 0 / 1
       x.pm25 = c["pm"] | 0.0f;
       x.firstHour = c["h0"] | 0;
       x.weekday = c["wd"] | 0;
@@ -204,6 +206,23 @@ static void handleLine() {
       x.rain = x.nDays ? x.days[0].rain : 0;
     }
     w.any = w.n > 0;
+  }
+
+  JsonObjectConst al = doc["al"];
+  if (al.isNull()) MAC.alert.any = false;  // none waiting (or dismissed on the Mac)
+  else {
+    StockAlert &a = MAC.alert;
+    a.id = al["id"] | 0UL;
+    strlcpy(a.sym, al["s"] | "?", sizeof(a.sym));
+    strlcpy(a.name, al["n"] | "", sizeof(a.name));
+    strlcpy(a.cur, al["cur"] | "", sizeof(a.cur));
+    a.line = al["l"] | 0.0f;
+    a.price = al["p"] | 0.0f;
+    a.up = (al["up"] | 0) != 0;
+    a.dp = constrain(al["dp"] | 2, 0, 6);
+    a.t = al["t"] | 0L;
+    a.count = al["c"] | 1;
+    a.any = true;
   }
 
   JsonObjectConst st = doc["st"];
@@ -234,6 +253,9 @@ static void handleLine() {
       s.ng = 0;
       for (JsonVariantConst v : q["g"].as<JsonArrayConst>())
         if (s.ng < ST_POINTS) s.g[s.ng++] = v.as<float>();
+      s.nl = 0;
+      for (JsonVariantConst v : q["ln"].as<JsonArrayConst>())
+        if (s.nl < 4) s.ln[s.nl++] = v.as<float>();
     }
     k.any = k.n > 0;
   }
@@ -300,75 +322,109 @@ static void handleLine() {
   }
 }
 
+// The Mac talks over USB (link 1) or Bluetooth (link 2). A line or an artwork transfer comes
+// from one link; the other link waits until it's done. Replies go to the link that spoke last.
+volatile int macLink = 1;
+static int owner = 0;  // link the line / artwork in progress is coming from (0: none)
+static uint32_t lastByte = 0;
+
+void macPrintf(const char *fmt, ...) {
+  char buf[96];
+  va_list ap;
+  va_start(ap, fmt);
+  vsnprintf(buf, sizeof(buf), fmt, ap);
+  va_end(ap);
+  if (macLink == 2) bleWrite(buf);
+  else Serial.print(buf);
+}
+
+static size_t linkAvail(int l) { return l == 1 ? Serial.available() : bleAvailable(); }
+static size_t linkRead(int l, uint8_t *d, size_t n) { return l == 1 ? Serial.read(d, n) : bleRead(d, n); }
+
+// One byte from the Mac. Returns true when a stats line or an artwork finished.
+static bool feed(uint8_t c) {
+  if (artWant) {  // raw artwork bytes
+    ((uint8_t *)artBack)[artGot++] = c;
+    if (artGot >= artNextAck && artGot < artWant) {  // chunk complete: ask for the next one
+      macPrintf("ARTACK %lu\n", (unsigned long)artGot);
+      artNextAck = min(artGot + ART_CHUNK, artWant);
+    }
+    if (artGot < artWant) return false;
+    macPrintf("ARTACK %lu\n", (unsigned long)artGot);
+    uint16_t *t = artPixels;
+    artPixels = artBack;
+    artBack = t;
+    artW = artNW;
+    artH = artNH;
+    artLoadedId = artId;
+    artWant = 0;
+    owner = 0;
+    return true;
+  }
+  if (c != '\n') {
+    if (c != '\r' && len < sizeof(line) - 1) line[len++] = c;
+    return false;
+  }
+  bool got = false;
+  line[len] = 0;
+  macLink = owner;
+  if (len && line[0] == '{') {
+    handleLine();
+    got = true;
+  } else if (len > 5 && !strncmp(line, "SHOT ", 5)) {
+    shotRequest = atoi(line + 5);
+  } else if (len > 5 && !strncmp(line, "ROWS ", 5)) {
+    int y = 0, n = 0;
+    if (sscanf(line + 5, "%d %d", &y, &n) == 2) {
+      rowsN = n;
+      rowsY = y;
+    }
+  } else if (len > 4 && !strncmp(line, "ART ", 4)) {
+    unsigned long id = 0, w = 0, h = 0, n = 0;
+    if (sscanf(line + 4, "%lu %lu %lu %lu", &id, &w, &h, &n) == 4 && w <= ART_MAX && h <= ART_MAX &&
+        n == w * h * 2) {
+      if (!artPixels) artPixels = (uint16_t *)ps_malloc(ART_MAX * ART_MAX * 2);
+      if (!artBack) artBack = (uint16_t *)ps_malloc(ART_MAX * ART_MAX * 2);
+      if (artPixels && artBack) {
+        artId = id;
+        artNW = w;
+        artNH = h;
+        artWant = n;
+        artGot = 0;
+        artNextAck = min((uint32_t)ART_CHUNK, artWant);
+      }
+    }
+  } else if (!strcmp(line, "HELLO")) {  // the Mac app checks this board runs Mac Buddy
+    macPrintf("MACBUDDY %s\n", FW_VERSION);
+  } else if (!strcmp(line, "DONE")) {
+    shotDone = true;
+  }
+  len = 0;
+  if (!artWant) owner = 0;
+  return got;
+}
+
 bool macPoll() {
   bool got = false;
-  if (artWant && millis() - artLastByte > 300) artWant = 0;  // the Mac gave up mid-transfer: back to JSON lines
-  while (Serial.available()) {
-    if (artWant) {  // raw artwork bytes
-      uint8_t *dst = (uint8_t *)artBack;
-      while (artGot < artWant && Serial.available()) {
-        int k = Serial.read(dst + artGot, min((uint32_t)Serial.available(), artNextAck - artGot));
-        if (k <= 0) break;
-        artGot += k;
-        if (artGot >= artNextAck) {  // chunk complete: ask for the next one
-          Serial.printf("ARTACK %lu\n", (unsigned long)artGot);
-          artNextAck = min(artGot + ART_CHUNK, artWant);
-        }
+  // The Mac gave up mid-transfer, or the link dropped mid-line: start over
+  if (owner && millis() - lastByte > (artWant ? 1000 : 2000)) {
+    artWant = 0;
+    len = 0;
+    owner = 0;
+  }
+  uint8_t buf[512];
+  for (int l = 1; l <= 2; l++) {
+    if (owner && owner != l) continue;
+    size_t k;
+    while ((k = linkAvail(l)) > 0) {
+      k = linkRead(l, buf, min(k, sizeof(buf)));
+      if (!k) break;
+      if (!owner) owner = l;
+      lastByte = millis();
+      for (size_t i = 0; i < k; i++) {
+        if (owner != l) owner = l;  // the previous line ended inside this chunk
+        got |= feed(buf[i]);
       }
-      artLastByte = millis();
-      if (artGot >= artWant) {
-        uint16_t *t = artPixels;
-        artPixels = artBack;
-        artBack = t;
-        artW = artNW;
-        artH = artNH;
-        artLoadedId = artId;
-        artWant = 0;
-        uint32_t sum = 0;  // log line (the Mac ignores it): lets a debug run check the bytes arrived intact
-        for (uint32_t i = 0; i < artGot; i++) sum += dst[i];
-        Serial.printf("ART done %lu sum %lu\n", (unsigned long)artId, (unsigned long)sum);
-        got = true;
-      }
-      continue;
-    }
-    char c = Serial.read();
-    if (c == '\n') {
-      line[len] = 0;
-      if (len && line[0] == '{') {
-        handleLine();
-        got = true;
-      } else if (len > 5 && !strncmp(line, "SHOT ", 5)) {
-        shotRequest = atoi(line + 5);
-      } else if (len > 5 && !strncmp(line, "ROWS ", 5)) {
-        int y = 0, n = 0;
-        if (sscanf(line + 5, "%d %d", &y, &n) == 2) {
-          rowsN = n;
-          rowsY = y;
-        }
-      } else if (len > 4 && !strncmp(line, "ART ", 4)) {
-        unsigned long id = 0, w = 0, h = 0, n = 0;
-        if (sscanf(line + 4, "%lu %lu %lu %lu", &id, &w, &h, &n) == 4 && w <= ART_MAX && h <= ART_MAX &&
-            n == w * h * 2) {
-          if (!artPixels) artPixels = (uint16_t *)ps_malloc(ART_MAX * ART_MAX * 2);
-          if (!artBack) artBack = (uint16_t *)ps_malloc(ART_MAX * ART_MAX * 2);
-          if (artPixels && artBack) {
-            artId = id;
-            artNW = w;
-            artNH = h;
-            artWant = n;
-            artGot = 0;
-            artNextAck = min((uint32_t)ART_CHUNK, artWant);
-            artLastByte = millis();
-          }
-        }
-      } else if (!strcmp(line, "HELLO")) {  // the Mac app checks this board runs Mac Buddy
-        Serial.printf("MACBUDDY %s\n", FW_VERSION);
-      } else if (!strcmp(line, "DONE")) {
-        shotDone = true;
-      }
-      len = 0;
-    } else if (c != '\r' && len < sizeof(line) - 1) {
-      line[len++] = c;
     }
   }
   return got;
@@ -380,7 +436,7 @@ void macArtCheck() {
   const NowPlaying &n = MAC.np;
   if (!n.any || !n.artId || n.artId == artLoadedId || artWant || millis() - artNeedAt < 3000) return;
   artNeedAt = millis();
-  Serial.printf("ARTNEED %lu\n", (unsigned long)n.artId);
+  macPrintf("ARTNEED %lu\n", (unsigned long)n.artId);
 }
 
 bool macLive() { return MAC.any && millis() - MAC.lastMs < 5000; }

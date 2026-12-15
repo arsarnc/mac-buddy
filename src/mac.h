@@ -2,7 +2,7 @@
 #pragma once
 #include <Arduino.h>
 
-#define FW_VERSION "2.18.0"  // the Mac app reads this with "HELLO" (see macPoll)
+#define FW_VERSION "2.20.0"  // the Mac app reads this with "HELLO" (see macPoll)
 
 #define MAC_HIST  150  // seconds of history kept (detail pages show all of it)
 #define OVERVIEW  60   // seconds shown on the overview graphs
@@ -80,12 +80,26 @@ struct Stock {
   float frac;          // share of the session the graph covers
   float g[ST_POINTS];  // intraday prices, oldest first
   uint8_t ng;
+  float ln[4];         // price lines set in the Mac app (alerts)
+  uint8_t nl;
 };
 struct StockStats {
   bool any;
   long updated;
   Stock s[ST_MAX];
   uint8_t n;
+};
+
+// A price line was crossed (the Mac decides, and sends it every second until it's dismissed)
+struct StockAlert {
+  bool any;
+  uint32_t id;
+  char sym[16], name[28], cur[6];
+  float line, price;
+  bool up;      // crossed above (else below)
+  uint8_t dp;   // decimals
+  long t;       // when (unix)
+  uint8_t count;  // alerts waiting, this one included
 };
 
 // Now Playing (Apple Music / Spotify), every second. Artwork arrives separately as raw RGB565.
@@ -163,6 +177,7 @@ struct MacStats {
   WxStats wx;
   // Stocks
   StockStats st;
+  StockAlert alert;
   // Now Playing
   NowPlaying np;
   // Calendar
@@ -181,6 +196,8 @@ extern MacStats MAC;
 
 // Reads pending serial bytes; returns true when a new sample was parsed.
 bool macPoll();
+void macPrintf(const char *fmt, ...);  // a reply line to the Mac, on the link it last spoke on
+extern volatile int macLink;  // 1 USB, 2 Bluetooth
 // Asks the Mac for missing Now Playing artwork (call from loop()).
 void macArtCheck();
 // True if a sample arrived in the last few seconds.

@@ -15,6 +15,7 @@ struct SettingsView: View {
         TabView {
             Form {
                 BoardSection(engine: engine)
+                BluetoothSection(settings: settings)
 
                 Section("Display") {
                     LabeledContent("Brightness") {
@@ -213,9 +214,9 @@ struct BoardSection: View {
 
     private var statusText: String {
         switch engine.state {
-        case .waiting: return "Not connected. Plug the board in with a USB-C data cable."
+        case .waiting: return "Not connected. Plug the board in with a USB-C data cable, or turn on Bluetooth below."
         case .noFirmware(let p): return "Board found on \((p as NSString).lastPathComponent), no Mac Buddy firmware"
-        case .connected(let p): return "Connected on \((p as NSString).lastPathComponent)"
+        case .connected(let p): return "Connected on \(p)"
         case .busy(let s): return s
         }
     }
@@ -225,6 +226,59 @@ struct BoardSection: View {
         case .waiting: return .red
         case .noFirmware, .busy: return .orange
         default: return .green
+        }
+    }
+}
+
+/// Bluetooth link status for Settings.
+final class BluetoothStatus: ObservableObject {
+    @Published var status: BluetoothBoard.Status
+    init() {
+        status = BluetoothBoard.shared.status
+        BluetoothBoard.shared.onChange = { [weak self] in self?.status = $0 }
+    }
+
+    func text(_ c: Connection) -> String {
+        switch status {
+        case .off: return "Bluetooth lets the board sit anywhere nearby, powered by any USB charger"
+        case .denied: return "Bluetooth access is off: System Settings > Privacy & Security > Bluetooth"
+        case .radioOff: return "Bluetooth is turned off on this Mac"
+        case .searching: return "Looking for the board… (it needs firmware 2.19 or newer)"
+        case .connecting: return "Connecting… The first time, type the code shown on the board"
+        case .failed(let why): return why + ". Trying again in a moment."
+        case .connected: return c == .auto ? "Connected over Bluetooth. USB is used instead whenever it's plugged in."
+                                            : "Connected over Bluetooth. A USB cable only powers the board."
+        }
+    }
+}
+
+struct BluetoothSection: View {
+    @ObservedObject var settings: AppSettings
+    @StateObject private var model = BluetoothStatus()
+
+    var body: some View {
+        Section {
+            Picker(selection: $settings.connection) {
+                ForEach(Connection.allCases) { Text($0.title).tag($0) }
+            } label: {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Connect over")
+                    Text(model.text(settings.connection)).font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .onChange(of: settings.connection) { _, c in BluetoothBoard.shared.setEnabled(c != .usb) }
+            if settings.useBluetooth {
+                HStack {
+                    Spacer()
+                    Button("Use a Different Board") { BluetoothBoard.shared.forget() }
+                }
+            }
+        } header: {
+            Text("Connection")
+        } footer: {
+            Text("The link is encrypted. Pairing needs the code shown on the board's screen, so nobody nearby "
+                 + "can read what's sent or put things on the screen. Installing firmware still needs the cable.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }
@@ -364,6 +418,7 @@ struct StocksSection: View {
     var body: some View {
         Section {
             ForEach(Array(settings.tickers.enumerated()), id: \.element.id) { i, t in
+              VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 10) {
                     Text(t.symbol).font(.body.monospaced()).frame(minWidth: 80, alignment: .leading)
                     VStack(alignment: .leading, spacing: 2) {
@@ -382,6 +437,14 @@ struct StocksSection: View {
                     }
                     .buttonStyle(.borderless)
                 }
+                PriceLines(lines: Binding(
+                    get: { settings.tickers.first { $0.id == t.id }?.lines ?? [] },
+                    set: { new in
+                        if let k = settings.tickers.firstIndex(where: { $0.id == t.id }) {
+                            settings.tickers[k].lines = new.isEmpty ? nil : new
+                        }
+                    }))
+              }
             }
             if settings.tickers.count < StockService.maxTickers {
                 HStack {
@@ -417,11 +480,50 @@ struct StocksSection: View {
         } footer: {
             Text(settings.tickers.isEmpty
                  ? "Add a symbol to show the Stocks page: stocks, ETFs, indexes, crypto or currencies."
-                 : "Up to \(StockService.maxTickers) symbols. Tap one on the board for its chart. Prices come from Yahoo Finance (unofficial, no account) every minute and may be delayed.")
+                 : "Up to \(StockService.maxTickers) symbols. Tap one on the board for its chart. Prices come from Yahoo Finance (unofficial, no account) every minute and may be delayed.\n"
+                   + "Price lines: when the price crosses one, up or down, the board flashes until you tap Dismiss. "
+                   + "The same line won't alert again for 15 minutes, and a price sitting right on the line doesn't count.")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
 }
+
+/// Up to 4 price lines for one ticker. Typed values are applied on Return or when the field loses focus.
+struct PriceLines: View {
+    @Binding var lines: [Double]
+    @StateObject private var input = LineDraft()
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "bell").foregroundStyle(.secondary).font(.caption)
+            ForEach(Array(lines.enumerated()), id: \.offset) { i, v in
+                HStack(spacing: 2) {
+                    Text(v.formatted(.number.grouping(.never).precision(.fractionLength(0...6))))
+                        .font(.caption.monospaced())
+                    Button { lines.remove(at: i) } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.borderless).font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 6).padding(.vertical, 2)
+                .background(Capsule().fill(Color.secondary.opacity(0.15)))
+            }
+            if lines.count < Ticker.maxLines {
+                TextField("", text: $input.text, prompt: Text(lines.isEmpty ? "Add a price line, e.g. 230" : "Add a line"))
+                    .textFieldStyle(.roundedBorder).font(.caption).frame(width: 150)
+                    .onSubmit(add)
+            }
+            Spacer()
+        }
+    }
+
+    private func add() {
+        let s = input.text.replacingOccurrences(of: ",", with: "").trimmingCharacters(in: .whitespaces)
+        guard let v = Double(s), v > 0, !lines.contains(v) else { return }
+        lines = (lines + [v]).sorted(by: >)
+        input.text = ""
+    }
+}
+
+final class LineDraft: ObservableObject { @Published var text = "" }
 
 final class TickerSearch: ObservableObject {
     @Published var query = ""

@@ -15,6 +15,7 @@ let package = Package(
                 .linkedFramework("ServiceManagement"),
                 .linkedFramework("EventKit"),
                 .linkedFramework("CoreLocation"),
+                .linkedFramework("CoreBluetooth"),
             ]
         )
     ]

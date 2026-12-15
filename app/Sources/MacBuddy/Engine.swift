@@ -4,9 +4,9 @@ import Foundation
 /// Finds the board on USB and sends it one JSON line of stats per second, on its own thread.
 final class Engine: ObservableObject {
     enum State: Equatable {
-        case waiting            // no board on USB
+        case waiting            // no board on USB or Bluetooth
         case noFirmware(String) // a board (port path) that doesn't answer as Mac Buddy
-        case connected(String)  // port path
+        case connected(String)  // USB port name, or "Bluetooth"
         case busy(String)       // taking screenshots, installing firmware, etc.
     }
 
@@ -20,6 +20,8 @@ final class Engine: ObservableObject {
     let meter = CPUMeter()
     @Published private(set) var boardVersion: String?  // firmware version the board reported
     @Published private(set) var flashProgress: Double?  // 0...1 while installing / erasing
+    @Published private(set) var stockAlerts = 0  // price-line alerts not dismissed yet
+    let alerts = StockAlerts()
 
     var needsAttention: Bool {
         switch state {
@@ -35,6 +37,7 @@ final class Engine: ObservableObject {
     private var signalSource: DispatchSourceSignal?
 
     func start() {
+        alerts.onChange = { [weak self] n in if self?.stockAlerts != n { self?.stockAlerts = n } }
         let t = Thread { [weak self] in self?.run() }
         t.name = "MacBuddy sender"
         t.qualityOfService = .utility
@@ -91,7 +94,7 @@ final class Engine: ObservableObject {
     }
 
     /// Asks the board who it is: Mac Buddy firmware answers "MACBUDDY <version>".
-    private func handshake(_ p: SerialPort) -> String? {
+    private func handshake(_ p: BoardLink) -> String? {
         for _ in 0..<3 {
             p.drainInput()
             guard (try? p.write("HELLO\n")) != nil else { return nil }
@@ -141,6 +144,7 @@ final class Engine: ObservableObject {
     }
 
     private func publish(_ s: State, _ message: String? = nil) {
+        dlog("state \(s) \(message ?? "")")
         DispatchQueue.main.async {
             if self.state != s { self.state = s }
             if let message { self.lastMessage = message }
@@ -154,7 +158,7 @@ final class Engine: ObservableObject {
         let temps = TempReader()
         let claude = ClaudeUsage()
         let weather = WeatherService()
-        let stocks = StockService()
+        let stocks = StockService(alerts: alerts)
         let calendar = CalendarService()
         let nowPlaying = NowPlayingService()
         nowPlaying.start()
@@ -168,7 +172,9 @@ final class Engine: ObservableObject {
         var aboutLoading = false
         let aboutLock = NSLock()
         var lastNet = networkBytes(), lastT = Date().timeIntervalSince1970
-        var port: SerialPort?
+        var port: BoardLink?
+        var usbPath: String?  // the USB port in use (nil on Bluetooth)
+        let ble = BluetoothBoard.shared
         var tick = 0
         var lastFound: String?             // last USB port seen, with or without Mac Buddy firmware
         var notBuddy: [String: Date] = [:]  // ports that didn't answer HELLO, and when to ask again
@@ -176,28 +182,61 @@ final class Engine: ObservableObject {
         while true {
             Thread.sleep(forTimeInterval: 1)
             if let j = takeJob() {
-                let path = port?.path ?? lastFound ?? SerialPort.findBoard()
+                let path = usbPath ?? lastFound ?? SerialPort.findBoard()
                 port?.close()
                 port = nil
+                usbPath = nil
                 if let path { runJob(j, path) } else { publish(.waiting, "No board on USB") }
                 notBuddy.removeAll()
                 continue
             }
+            let link = BoardConfig.current
+            let wantBLE = link.useBluetooth
+            let bleOnly = !link.useUSB  // the cable (if any) only powers the board
+            ble.setEnabled(wantBLE)
+            if usbPath != nil, bleOnly {  // just switched to Bluetooth only
+                port?.close()
+                port = nil
+                usbPath = nil
+            }
+            if port === ble, !wantBLE { port = nil }
+            if port === ble, !ble.isReady { port = nil }
+            // On Bluetooth, switch to USB when the board is plugged in (checked every few seconds)
+            if port === ble, tick % 5 == 0, !bleOnly {
+                for path in SerialPort.candidates() where (notBuddy[path] ?? .distantPast) < Date() {
+                    guard let p = try? SerialPort(path: path) else { continue }
+                    if let v = handshake(p) {
+                        port = p
+                        usbPath = path
+                        DispatchQueue.main.async { self.boardVersion = v }
+                        publish(.connected(p.name))
+                        break
+                    }
+                    p.close()
+                    notBuddy[path] = Date().addingTimeInterval(30)
+                }
+            }
             if port == nil {
-                let paths = SerialPort.candidates()
+                let paths = bleOnly ? [] : SerialPort.candidates()
                 notBuddy = notBuddy.filter { paths.contains($0.key) }
                 for path in paths where (notBuddy[path] ?? .distantPast) < Date() {
                     guard let p = try? SerialPort(path: path) else { continue }
                     if let v = handshake(p) {
                         port = p
+                        usbPath = path
                         DispatchQueue.main.async { self.boardVersion = v }
-                        publish(.connected(path))
+                        publish(.connected(p.name))
                         break
                     }
                     p.close()
                     notBuddy[path] = Date().addingTimeInterval(3)  // ask again soon (it may still be booting)
                 }
-                lastFound = port?.path ?? paths.first
+                lastFound = usbPath ?? paths.first
+                if port == nil, wantBLE, ble.isReady, let v = handshake(ble) {
+                    port = ble
+                    DispatchQueue.main.async { self.boardVersion = v }
+                    publish(.connected(ble.name))
+                }
                 if port == nil {
                     if let f = paths.first { publish(.noFirmware(f)) } else { publish(.waiting) }
                     continue
@@ -276,6 +315,7 @@ final class Engine: ObservableObject {
                 "d": Int(np.duration.rounded()), "p": round1(np.position), "ai": Int(art?.id ?? 0),
             ]
             if let g = takeGo() { msg["go"] = g }
+            if let (a, n) = alerts.first() { msg["al"] = StockAlerts.payload(a, count: n) }
             if tick % 10 == 9, cfg.pages.contains(5), let cal = calendar.current(anonymize: cfg.anonymize) {
                 msg["cal"] = cal
             }
@@ -292,7 +332,9 @@ final class Engine: ObservableObject {
                 if let dump = ProcessInfo.processInfo.environment["MAC_BUDDY_DUMP"] {  // debugging: copy lines to a file
                     try? line.write(toFile: dump, atomically: true, encoding: .utf8)
                 }
+                let t0 = Date()
                 try p.write(line)
+                dlog("line \(line.utf8.count) B in \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
                 // Artwork (raw RGB565) when the track changes, or when the board asks for it
                 if cfg.pages.contains(4), let art, artSent != art.id {
                     let n = NowPlayingService.artSize
@@ -302,7 +344,8 @@ final class Engine: ObservableObject {
                     while sent < art.data.count {
                         let end = min(sent + 4096, art.data.count)
                         try p.write(art.data.subdata(in: sent..<end))
-                        guard p.readLine(prefix: "ARTACK ", timeout: 1.5) != nil else { break }
+                        guard let ack = p.readLine(prefix: "ARTACK ", timeout: 1.5) else { dlog("no ARTACK at \(end)"); break }
+                        dlog(ack)
                         sent = end
                     }
                     if let dump = ProcessInfo.processInfo.environment["MAC_BUDDY_DUMP"] {  // debugging
@@ -317,6 +360,7 @@ final class Engine: ObservableObject {
                     let l = String(decoding: input[..<nl], as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)  // the board ends lines with \r\n
                     input.removeSubrange(...nl)
                     if l.hasPrefix("NP ") { nowPlaying.command(String(l.dropFirst(3))) }
+                    if l.hasPrefix("ALERTOK "), let id = UInt32(l.dropFirst(8)) { alerts.dismiss(id) }
                     if l.hasPrefix("ARTNEED ") { artSent = nil }  // board restarted or missed it
                     if let dump = ProcessInfo.processInfo.environment["MAC_BUDDY_DUMP"],
                        let h = FileHandle(forWritingAtPath: dump + ".board") ?? {
@@ -330,17 +374,23 @@ final class Engine: ObservableObject {
                 }
                 if input.count > 4096 { input.removeAll() }
                 if takeShotRequest() {
+                    guard let usb = p as? SerialPort else {
+                        publish(.connected(p.name), "Screenshots need the USB cable")
+                        continue
+                    }
                     publish(.busy("Taking screenshots…"))
-                    let result = Screenshots.take(p)
+                    let result = Screenshots.take(usb)
                     let text = result.error.map { "Screenshots: \($0)" }
                         ?? "Saved \(result.saved.count) screenshots to Pictures/Mac Buddy"
                     try? (result.saved.map(\.path).joined(separator: "\n"))
                         .write(to: Screenshots.folder.appendingPathComponent(".done"), atomically: true, encoding: .utf8)
-                    publish(.connected(p.path), text)
+                    publish(.connected(p.name), text)
                 }
             } catch {
+                dlog("write failed: \(error)")
                 p.close()
                 port = nil
+                usbPath = nil
                 DispatchQueue.main.async { self.boardVersion = nil }
                 publish(.waiting, "Board disconnected")
             }
