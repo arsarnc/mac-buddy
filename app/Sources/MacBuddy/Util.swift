@@ -1,5 +1,18 @@
 import Foundation
 
+/// Debugging: with MAC_BUDDY_DUMP set, appends a timestamped line to <dump>.log.
+func dlog(_ s: @autoclosure () -> String) {
+    guard let dump = ProcessInfo.processInfo.environment["MAC_BUDDY_DUMP"] else { return }
+    let line = String(format: "%.3f ", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000)) + s() + "\n"
+    let path = dump + ".log"
+    if !FileManager.default.fileExists(atPath: path) { FileManager.default.createFile(atPath: path, contents: nil) }
+    if let h = FileHandle(forWritingAtPath: path) {
+        h.seekToEndOfFile()
+        h.write(Data(line.utf8))
+        h.closeFile()
+    }
+}
+
 // MARK: - Small helpers shared by the collectors
 
 /// Runs a command and returns its standard output ("" if it can't run).

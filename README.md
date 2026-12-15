@@ -2,7 +2,8 @@
 
 A small USB side screen for your Mac: live CPU, GPU, memory, network, temperature, battery, disk,
 Claude Code token usage, weather, stock prices, your next meetings and the song playing on a 3.5" ESP32-S3 touch display. A menu bar app
-on the Mac sends the data over the USB-C cable. The board needs no Wi-Fi.
+on the Mac sends the data over the USB-C cable, or over Bluetooth so the board can sit anywhere
+nearby on a USB charger. The board needs no Wi-Fi.
 
 <p align="center">
   <img src="docs/images/overview.png" width="240" alt="Overview page">
@@ -32,7 +33,7 @@ any main page for a grid of all pages (swipe up or tap outside to close), or pic
 | **Claude Code** (main) | Tokens today, current 5-hour window and when it resets, output tokens per minute, by model and project |
 | **Weather** (main) | A card per city (up to 8, drag to scroll): now, condition, high / low and air quality |
 | **Weather detail** (tap a city) | Now, feels-like, high / low, humidity, wind, rain, sunrise / sunset, air quality (US AQI, PM2.5), next 24 hours, 5 days. Tap to go back |
-| **Stocks** (main) | Up to 6 symbols (stocks, ETFs, indexes, crypto, currencies) with price, change and today's chart. Tap one for a big chart, day / 52-week range and volume |
+| **Stocks** (main) | Up to 6 symbols (stocks, ETFs, indexes, crypto, currencies) with price, change and today's chart. Tap one for a big chart (with your price lines), day / 52-week range and volume. Flashes when a price crosses one of your lines |
 | **Now Playing** (main) | Song, artist, album and artwork from Apple Music or Spotify, with a progress bar and previous / play-pause / next buttons that control the player on the Mac |
 | **Clock** (main) | Big time and date, world clocks for your Weather cities, and a summary: current weather, next meeting and the song playing. Settings > General can bring the board back here after 1, 5 or 15 minutes without a touch |
 | **Calendar** (main) | Your next meeting with a countdown (or time left, if it's on now), then the rest of today and tomorrow, with each calendar's colour. Thai titles use a Thai font |
@@ -58,10 +59,21 @@ Screenshots are read straight from the board's frame buffer, with names hidden (
 
 | Tab | Settings |
 |---|---|
-| **General** | Board status and firmware (install / update / erase), brightness, when to dim, menu bar icon (including live CPU %), open at login, hide the Mac name / IP / project names |
+| **General** | Board status and firmware (install / update / erase), connection (USB only / USB, or Bluetooth when unplugged / Bluetooth only), brightness, when to dim, menu bar icon (including live CPU %), open at login, hide the Mac name / IP / project names |
 | **Pages** | Turn main pages on or off and set their swipe order |
 | **Weather** | Use your current location (shown first, follows you when you move), search and add up to 8 cities, °C / km/h or °F / mph |
-| **Stocks** | Search and add up to 6 symbols by company name or symbol, e.g. `Apple`, `PTT.BK`, `BTC-USD` |
+| **Stocks** | Search and add up to 6 symbols by company name or symbol, e.g. `Apple`, `PTT.BK`, `BTC-USD`. Up to 4 price lines per symbol for alerts |
+
+**Bluetooth.** Pick a connection with Bluetooth under Settings → General. The first time, the board
+shows a 6-digit code and macOS asks you to type it. The link is encrypted (LE Secure Connections
+with that code), so nobody nearby can read what's sent or put things on the screen. The board stays
+paired after that. Installing firmware and taking screenshots still need the cable.
+
+**Price alerts.** When a price crosses one of a symbol's lines, up or down, the whole board flashes
+(green for above, red for below) until you tap **Dismiss** on it, or pick **Dismiss Stock Alert**
+in the menu. A price has to clear the line by 0.1% to count, the same line stays quiet for 15
+minutes after an alert, and which side of each line the price is on is saved, so restarting the app
+doesn't repeat an alert. The lines also show on each symbol's big chart.
 
 The Weather and Stocks pages only appear on the board once you've added a city or a symbol.
 
@@ -208,15 +220,18 @@ board's frame buffer) into **Pictures/Mac Buddy**. For pictures you want to shar
 ```
 platformio.ini        board + library versions (espressif32 6.9.0, Arduino_GFX 1.4.9, U8g2, ArduinoJson 7)
 src/main.cpp          screens, touch (tap / swipe), backlight dimming, screenshot service
-src/mac.h, mac.cpp    data model, firmware version and the serial JSON parser
+src/mac.h, mac.cpp    data model, firmware version and the JSON line parser (USB or Bluetooth)
+src/ble.h, ble.cpp    Bluetooth LE link (NimBLE): UART-style service, passkey pairing
 app/build.sh          builds the firmware and "Mac Buddy.app" (Apple command line tools only, no Xcode)
 app/Sources/MacBuddy/ the menu bar app (SwiftUI):
   Engine.swift          finds the board, handshake, sends one line per second
+  Bluetooth.swift       Bluetooth LE link (CoreBluetooth), same lines as USB
   SystemStats.swift     CPU, memory, GPU, temperature, network, battery, disk, top apps
   ClaudeUsage.swift     Claude Code usage from its local logs
   Weather.swift         Open-Meteo forecast + air quality
   Location.swift        current location for Weather (Location Services)
   Stocks.swift          Yahoo Finance prices
+  StockAlerts.swift     price-line crossings, without repeat alerts
   NowPlaying.swift      Apple Music / Spotify track, artwork and controls
   CalendarEvents.swift  today's and tomorrow's events (EventKit)
   Flasher.swift         installs / erases firmware through the ESP32-S3 ROM bootloader
@@ -230,17 +245,23 @@ docs/images/          screenshots used in this README
 The app finds the board by saying `HELLO`; Mac Buddy firmware answers `MACBUDDY <version>`. Ports
 that don't answer get nothing else.
 
-Then the Mac sends one JSON line per second over USB serial (115200): stats, the clock and the
+Then the Mac sends one JSON line per second over USB serial (115200) or Bluetooth: stats, the clock and the
 settings (`cfg`: pages, brightness, dimming, back-to-Clock timer), plus `go` (a page code) when you
 pick a page under **Show on Board**. Every 10 seconds it adds Claude Code usage (`cl`),
 weather (`wx`), stocks (`st`) and calendar events (`cal`). Now Playing (`np`) comes every second; its artwork follows
 as `ART <id> <w> <h> <bytes>` plus raw pixels in 4 KB chunks, each acknowledged with
 `ARTACK <bytes>` so the board's receive buffer never overflows. It's sent when the track changes,
 or when the board asks with `ARTNEED <id>` (e.g. after a restart). The board's buttons send back `NP prev`,
-`NP playpause` or `NP next`. The board keeps 150 seconds of history for the graphs. See
+`NP playpause` or `NP next`. While a price-line alert is waiting, each line carries it as `al`;
+the board's Dismiss button answers `ALERTOK <id>`. The board keeps 150 seconds of history for the graphs. See
 `app/Sources/MacBuddy/Engine.swift` and `src/mac.cpp`.
 
-Screenshots use a small request/response exchange on the same port: `SHOT <page>` renders and holds
+Over Bluetooth the same bytes go through a GATT service (`6e400001-b5a3-f393-e0a9-4d41430b0001`):
+the Mac writes to `…0002` (write without response, up to 512 bytes a packet) and the board answers on
+`…0003` (notify). Both need an encrypted, authenticated link. Reading `…0003` returns the firmware
+version and is what makes macOS pair the first time.
+
+Screenshots use a small request/response exchange on the USB port: `SHOT <page>` renders and holds
 a page, `ROWS <y> <n>` returns n rows of raw RGB565 with a byte checksum, `DONE` resumes normal
 drawing. Blocks are small and retried because the ESP32-S3's USB-serial output can stall briefly.
 
@@ -261,6 +282,9 @@ speaks), so the app doesn't need esptool or Python. `build.sh` bundles one merge
 - **Flashing with PlatformIO directly**: quit Mac Buddy first (it holds the port), then
   `~/platformio-venv/bin/pio run -t upload --upload-port /dev/cu.usbmodem101`, using the port from
   `ls /dev/cu.usbmodem*`.
+- **Bluetooth never connects**: check Settings → General for the status. To pair again from
+  scratch, click **Use a Different Board**; if macOS still remembers an old pairing, remove
+  "Mac Buddy" in System Settings → Bluetooth first.
 - **CPU Temp shows "n/a"**: the temperature sensors are only read on Apple Silicon Macs.
 
 ## Limitations

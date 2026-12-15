@@ -30,6 +30,19 @@ struct PageKind: Identifiable, Hashable {
     ]
 }
 
+/// How the app reaches the board (Settings > Connection).
+enum Connection: String, CaseIterable, Identifiable {
+    case usb, auto, bluetooth
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .usb: return "USB only"
+        case .auto: return "USB, or Bluetooth when unplugged"
+        case .bluetooth: return "Bluetooth only"
+        }
+    }
+}
+
 /// Choices for the menu bar icon (General tab).
 struct MenuIcon: Identifiable {
     let id: String
@@ -63,6 +76,8 @@ final class AppSettings: ObservableObject {
     @Published var cities: [City] { didSet { d.set(try? JSONEncoder().encode(cities), forKey: "cities") } }
     @Published var fahrenheit: Bool { didSet { d.set(fahrenheit, forKey: "fahrenheit") } }
     @Published var useLocation: Bool { didSet { d.set(useLocation, forKey: "useLocation") } }
+    @Published var connection: Connection { didSet { d.set(connection.rawValue, forKey: "connection") } }
+    var useBluetooth: Bool { connection != .usb }
     @Published var tickers: [Ticker] { didSet { d.set(try? JSONEncoder().encode(tickers), forKey: "tickers") } }
     @Published var openAtLogin: Bool {
         didSet {
@@ -89,6 +104,7 @@ final class AppSettings: ObservableObject {
         cities = BoardConfig.savedCities(d)
         fahrenheit = d.bool(forKey: "fahrenheit")
         useLocation = d.bool(forKey: "useLocation")
+        connection = BoardConfig.savedConnection(d)
         tickers = BoardConfig.saved(d, "tickers")
         openAtLogin = SMAppService.mainApp.status == .enabled
     }
@@ -121,7 +137,15 @@ struct BoardConfig {
     var cities: [City]
     var fahrenheit: Bool
     var useLocation: Bool
+    var connection: Connection
     var tickers: [Ticker]
+
+    var useBluetooth: Bool { connection != .usb }
+    var useUSB: Bool { connection != .bluetooth }
+
+    static func savedConnection(_ d: UserDefaults) -> Connection {
+        Connection(rawValue: d.string(forKey: "connection") ?? "") ?? (d.bool(forKey: "useBluetooth") ? .auto : .usb)
+    }
 
     static func savedCities(_ d: UserDefaults) -> [City] { saved(d, "cities") }
 
@@ -145,7 +169,7 @@ struct BoardConfig {
                            idleDim: d.integer(forKey: "idleDim"), homeAfter: d.integer(forKey: "homeAfter"),
                            anonymize: d.bool(forKey: "anonymize"),
                            cities: cities, fahrenheit: d.bool(forKey: "fahrenheit"), useLocation: useLocation,
-                           tickers: tickers)
+                           connection: savedConnection(d), tickers: tickers)
     }
 
     var json: [String: Any] {
